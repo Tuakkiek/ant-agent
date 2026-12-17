@@ -1,61 +1,22 @@
+chat_type = chat.get("chat_type")
 
-import os
-import time
-import json
-import requests
+# Xác thực người gửi
+if sender_id != ADMIN_ID:
+    return
 
-from dotenv import load_dotenv
+if chat_type == "PRIVATE":
+    command = text.strip()
 
-load_dotenv()
+elif chat_type == "GROUP":
+    if chat_id != GROUP_ID:
+        return
 
-BOT_TOKEN = os.getenv("ZALO_BOT_TOKEN")
+    mention = f"@{BOT_NAME}"
 
-if not BOT_TOKEN:
-    raise RuntimeError("ZALO_BOT_TOKEN is missing")
+    if not text.casefold().startswith(mention.casefold()):
+        return
 
-BASE_URL = (
-    f"https://bot-api.zaloplatforms.com/bot{BOT_TOKEN}"
-)
+    command = text[len(mention):].strip()
 
-
-def get_updates():
-    response = requests.post(
-        f"{BASE_URL}/getUpdates",
-        json={"timeout": 30},
-        timeout=40
-    )
-
-    return response.json()
-
-
-def main():
-    print("ANT đang chạy...")
-    print("Đang chờ tin nhắn Zalo...")
-
-    while True:
-        try:
-            data = get_updates()
-
-            if data.get("ok") and data.get("result"):
-                print(
-                    json.dumps(
-                        data["result"],
-                        ensure_ascii=False,
-                        indent=4
-                    )
-                )
-            else:
-                time.sleep(1)
-
-        except KeyboardInterrupt:
-            print("\nBot đã dừng.")
-            break
-
-        except (requests.RequestException, ValueError):
-            print("Lỗi kết nối hoặc dữ liệu API.")
-            time.sleep(3)
-
-
-if __name__ == "__main__":
-    main()
-
+else:
+    return
