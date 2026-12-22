@@ -1,6 +1,8 @@
 .env
 .env.*
 .git
-.venv
-venv
 __pycache__
+**/__pycache__
+*.sqlite*
+tests
+*.zip
