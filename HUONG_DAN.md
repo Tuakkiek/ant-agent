@@ -1,87 +1,46 @@
-# ANT Phase 4 · PostgreSQL trên Northflank
+# ANT Phase 5 · Chat trực tiếp
 
-Mục tiêu là giữ được những nhiệm vụ đã lưu khi thay container và chỉ chuyển phản hồi của Dot tới Zalo riêng của ADMIN. Mã chạy trên Python 3.12. Bản này dùng PostgreSQL với Psycopg 3, không cần gắn ổ đĩa vào FastAPI.
+Dùng bản này thay cho bản Phase 5 có mã hội thoại. Bản Chat được xây từ Phase 4 PostgreSQL đang chạy ở chế độ send.
 
-## 1. Tạo PostgreSQL đúng gói miễn phí
+## Cách dùng
 
-1. Mở [Northflank](https://app.northflank.com), chọn đúng team chứa ANT. Vào **Billing → Plans**. Kiểm tra team đang ở **Developer Sandbox** và chưa dùng suất addon. Theo trang giá và tài liệu thanh toán, gói này có 2 services, 2 jobs và 1 addon. Northflank có thể yêu cầu phương thức thanh toán để xác minh. Đây là gói thử nghiệm. Hạn mức tính theo team, không mặc định có thêm một database cho mỗi service.
-2. Mở đúng project chứa service `ant-backend`. Chọn **Create new → Addon → PostgreSQL**. Nếu thấy tên **Add-on**, đó cũng là mục cần chọn.
-3. Đặt tên addon `ant-db`. Có thể để phiên bản mặc định hoặc chọn PostgreSQL 16 như môi trường đã thử. Giữ TLS bật, **Publicly accessible** tắt. Có thể để tên database mặc định do hệ thống sinh.
-4. Dùng cấu hình Sandbox miễn phí với một instance. Giữ dung lượng mặc định miễn phí trên giao diện. Không thêm replica, HA, sao lưu trả phí hay volume riêng. Kiểm tra mức phải trả sau ưu đãi là 0 USD trước khi bấm **Create addon**. Nếu giao diện yêu cầu nâng gói hoặc chưa rõ có bị tính phí, dừng ở đây và kiểm tra Billing. Đừng xóa database khác để lấy chỗ.
-5. Chờ addon báo Running hoặc Ready. Nếu gói miễn phí đã hết suất thì hướng dẫn này chưa đảm bảo miễn phí cho database thứ hai.
+Nhắn cho bot Zalo như nhắn cho Dot. Không cần câu lệnh hay mã hội thoại. Khi Dot hỏi thêm, chỉ cần trả lời bằng tin nhắn bình thường. ANT gửi nguyên nội dung mới, bỏ khoảng trắng ngoài cùng và tag đầu tin nhóm. Các chuỗi như /moi, /tiep hoặc /ds cũng được chuyển nguyên văn tới Dot nếu anh gõ chúng.
 
-## 2. Kết nối service với addon
+- Chế độ send chỉ hiện phản hồi Dot và lỗi, bỏ thông báo gửi thành công. Tin quá dài được chia và đánh số phần.
+- Chỉ ADMIN điều khiển. Trong nhóm đúng GROUP_ID vẫn phải tag bot ở đầu, sau đó thêm khoảng trắng và nội dung. Phản hồi chỉ về Zalo riêng của ADMIN.
+- Anh có thể bắt đầu trong nhóm rồi trả lời tiếp ở chat riêng. Hai nơi dùng chung một đường gửi tới cùng Dot. Khi có nhiều việc song song, nên nhắc tên sản phẩm trong câu trả lời để tránh nhầm. Chức năng trích dẫn tin nhắn của Zalo không chọn luồng Gmail.
+- ANT dùng mã thư mà Phase 4 đã có trong ant_jobs để tự trả lời trong chuỗi Gmail gần nhất của cùng ADMIN, địa chỉ Dot và chế độ. Nếu không có thư nào được theo dõi trong 24 giờ gần nhất, ANT tự gửi thư mới. Đây là thời hạn theo dõi của ANT. Việc Dot nhớ nội dung đến đâu phụ thuộc vào Dot.
+- Khi soạn thư trả lời, ANT chỉ đọc thông tin đầu thư Gmail. Backend không ghép nội dung cũ, không tạo bảng lưu hội thoại và không ghi nội dung trò chuyện vào PostgreSQL. Thư vẫn nằm trong Gmail. Thành phần chuyển tiếp vẫn cần đọc nội dung phản hồi mới để gửi về Zalo.
+- Chỉ hỗ trợ văn bản. Đây là kết nối qua email. Với thư mới, ANT kiểm tra khoảng 5 giây một lần trong 2 phút đầu, sau đó khoảng 30 giây khi chưa có trả lời. Khi đã thấy phản hồi, ANT kiểm tra bổ sung khoảng 5 phút một lần. Tốc độ thực tế còn tùy Gmail, Dot, Zalo và server.
 
-Mở `ant-db → Connection details` (có thể nằm trong Network). Dùng URI nội bộ **POSTGRES_URI** của tài khoản ứng dụng, kết nối chính đọc/ghi. Tránh URI admin, JDBC, read replica và public. Không đổi host, port, tên DB hoặc phần TLS của chuỗi.
+## Nâng cấp
 
-**Cách nhanh.** Trong service `ant-backend`, mở **Environment → Runtime variables**. Thêm khóa `DATABASE_URL` và dán nguyên giá trị POSTGRES_URI. Bảo mật giá trị này vì có mật khẩu. Nếu đã có biến tên đó cho ứng dụng khác, kiểm tra kỹ trước khi thay. Không đưa vào Build arguments.
-
-**Cách tự đồng bộ khi thay mật khẩu.** Tạo hoặc chọn một secret group mà chỉ service ANT kế thừa lúc chạy. Từ **Linked addons → Configure** liên kết addon và đặt alias `DATABASE_URL` cho POSTGRES_URI. Nếu dùng cách này thì bỏ biến cùng tên đã dán thủ công để tránh che giá trị mới. Mã cũng nhận tên `POSTGRES_URI` nếu thiếu DATABASE_URL. Tên tự sinh có tiền tố NF_ cần alias.
-
-Giữ lại ADMIN_ID, GROUP_ID, BOT_NAME, ZALO_WEBHOOK_SECRET, ZALO_BOT_TOKEN, GMAIL_SENDER, DOT_EMAIL, GOOGLE_CLIENT_ID và GOOGLE_CLIENT_SECRET. Kiểm tra GOOGLE_REFRESH_TOKEN là token đã cấp cho cả gmail.send và gmail.readonly của tài khoản gửi thư. Không thêm GMAIL_ACCESS_TOKEN của Postman vào backend. Tạo `ANT_REPLY_MODE=preview`. Bỏ biến ANT_STATE_DB cũ nếu có. Chọn Save.
-
-## 3. Cập nhật mã
-
-Đây là bộ mã hoàn chỉnh dựa trên bản ANT đã chia sẻ. Chưa có thao tác deploy hay thay đổi tài khoản Northflank. Hãy đối chiếu những sửa đổi riêng trong repo trước khi ghi đè. Các tệp dịch vụ Gmail và Zalo đóng gói theo giao diện đã trao đổi. Nếu service cũ có tính năng riêng, giữ phần đó khi ghép.
-
-- Đặt main.py, requirements.txt, Dockerfile và thư mục services cạnh nhau ở thư mục backend mà Northflank build. Dùng cấu trúc ngay bên trong thư mục giải nén. Dockerfile mẫu dùng một Uvicorn worker, cổng 8000. Nếu có Dockerfile tùy chỉnh, chỉ cần giữ bước cài requirements.txt và sao chép đầy đủ services.
-- Tệp quan trọng mới là services/pg_store.py. Nếu giữ requirements.txt hiện có, thêm dòng `psycopg[binary]>=3.2,<4`. Giữ fastapi, uvicorn, requests và python-dotenv. requirements-dev.txt và tests chỉ dùng để kiểm thử.
-- Không chép giá trị bí mật vào Git. Không commit .env, tệp JSON OAuth, email, dữ liệu SQLite hay ZIP. Nếu có bản SQLite đã chạy, bản mới không tự nhập các việc cũ. Hãy hoàn tất nhiệm vụ đang chờ hoặc kiểm tra Gmail trước khi đổi. Tránh gửi lại các lệnh chỉnh giá, xóa ảnh.
-- Nếu chưa sử dụng bản SQLite, có thể đi thẳng từ Phase 3. Những nhiệm vụ mới tạo trong preview và send sẽ lưu trên PostgreSQL.
-
-Từ thư mục backend, kiểm tra chính xác tệp được đưa vào commit. Nếu Northflank đang liên kết nhánh và có tự động triển khai, push sẽ khởi động bản build.
+1. Giải nén vào thư mục tạm. Nếu đang chạy nguyên bản Phase 4 PostgreSQL, chép đè main.py và thư mục services vào repo backend. Nếu có tùy chỉnh riêng, xem diff trước khi hợp nhất. Các tệp thay đổi là main.py, services/gmail_listener.py, services/gmail_service.py, services/pg_store.py và tệp mới services/mail_headers.py.
+2. Nếu đã triển khai Phase 5 bản có mã, thay cùng các tệp trên. Bản Chat không dùng conversations.py, mail_context.py, router.py hoặc các bảng ngữ cảnh của bản trước. Có thể để nguyên các bảng cũ. Nếu chép các bài kiểm thử, dùng trọn thư mục tests trong gói Chat, tránh chạy kèm test_phase5.py của bản cũ.
+3. Giữ nguyên .env, DATABASE_URL hoặc POSTGRES_URI nội bộ, thông tin Zalo và Gmail, ANT_REPLY_MODE=send và webhook. Không dùng .env.example đè lên cấu hình thật. Không cần cấp thêm quyền Google hoặc tạo bảng thủ công. Giữ một replica và một Uvicorn worker. Chờ deploy xong rồi mới nhắn thử.
+4. Từ thư mục backend, kiểm tra và đẩy thay đổi lên đúng nhánh Northflank đang build.
 
 ```bash
-git status --short
-git add main.py requirements.txt Dockerfile services/__init__.py services/dot_reply.py services/gmail_listener.py services/gmail_service.py services/pg_store.py services/zalo_service.py
+git add main.py services/mail_headers.py services/gmail_listener.py services/gmail_service.py services/pg_store.py
 git diff --cached --stat
-git commit -m "ANT Phase 4: persist Gmail tracking and Zalo deduplication in PostgreSQL"
+git commit -m "ANT chat - relay new messages directly to Dot"
 git push
 ```
 
-## 4. Kiểm tra theo thứ tự
+5. Trên Northflank, kiểm tra service ant-backend đã triển khai commit mới. Nếu chưa bật tự động deploy, build và deploy commit vừa đẩy. Mở /ready trên URL backend. Kết quả mong đợi như sau.
 
-1. Log khởi động cần có `ANT: PostgreSQL ready` và `ANT: Gmail listener preview`. Hai bảng được tạo trong schema public bằng tài khoản ứng dụng. Không chạy SQL thủ công để tạo bảng.
-2. Truy cập đường dẫn **/ready** trên tên miền API đang dùng. Kết quả dự kiến là `{"status":"ok","mode":"preview","postgres":"ok"}`. Đường dẫn này kiểm tra bảng DB và luồng xử lý. Nó chưa kiểm tra Gmail hay Zalo. Giữ nguyên POST /webhook.
-3. Nhắn riêng từ tài khoản ADMIN cho bot Zalo “Trả lời email này đúng một dòng ANT PG TEST. Không mở website hoặc sửa dữ liệu.” Chế độ preview vẫn gửi email tới Dot và Zalo vẫn nhận xác nhận gửi. Nội dung phản hồi Dot chỉ được xử lý để ghi số ký tự và số phần vào log. Chờ dòng `ANT: Dot reply preview`.
-4. Xác nhận ADMIN_ID là tài khoản nhận riêng. Đổi ANT_REPLY_MODE thành `send`, triển khai lại, kiểm tra /ready trả mode send. Nhắn một lệnh mới “Chỉ trả lời email này bằng ANT PG SEND. Không mở website hoặc sửa dữ liệu.” Phản hồi sẽ đến riêng ADMIN_ID. Các nhiệm vụ preview không chuyển sang gửi thật.
-5. Nếu cần chạy lại Phase 3 tạm thời, đặt `ANT_REPLY_MODE=off` rồi redeploy. Chế độ này dùng RAM chống trùng và không kết nối PostgreSQL. Khi bật lại cùng chế độ trước đó, nhiệm vụ chưa hết hạn có thể tiếp tục.
-
-## 5. Dữ liệu và giới hạn
-
-| Bảng | Dữ liệu | Thời hạn |
-|---|---|---|
-| ant_jobs | ID chat và tin nhắn, ID quản trị, địa chỉ Dot, chế độ, trạng thái, Gmail id và threadId | 24 giờ từ lúc nhận webhook |
-| ant_deliveries | Gmail id, thứ tự phần tin, trạng thái gửi và thời điểm ghi | 48 giờ |
-
-Bộ dọn chạy khoảng 10 phút một lần khi listener hoạt động. Không lưu nội dung thư, nội dung lệnh hay token vào hai bảng. Khóa duy nhất chặn webhook trùng và phần tin trùng. Dữ liệu chỉ tồn tại nếu addon và các bảng vẫn còn. Bắt đầu bằng một replica, một worker. Mỗi nhiệm vụ mới có tiêu đề thư riêng, phần thân giữ nguyên yêu cầu. Gmail được kiểm tra khoảng 30 giây một lần khi chưa có phản hồi, sau đó khoảng 5 phút. Nếu một worker dừng lúc đang đọc, công việc đang giữ có thể phải chờ khoảng 2 phút trước khi được lấy lại.
-
-ANT đối chiếu From, kết quả DMARC, threadId và mã thư gốc trong References hoặc In-Reply-To. Tin nhóm vẫn phải do ADMIN gửi, có tag đúng bot ở đầu và đúng GROUP_ID. Nhóm chỉ nhận trạng thái ngắn của bước giao nhiệm vụ. Mỗi phần phản hồi gửi riêng tới ADMIN_ID. Thư không đủ điều kiện, đi sang luồng khác, tệp đính kèm hoặc mẫu thư mới chưa hỗ trợ cần kiểm tra trong Gmail. Phiên bản này chưa tự nối lệnh trả lời của anh vào luồng cũ.
-
-Nếu container dừng giữa lúc nhận webhook và lưu Gmail id, ANT giữ bản ghi sending hoặc uncertain. Không phát lại lệnh tự động vì nhiệm vụ có thể đã thực hiện. Nếu Zalo không xác nhận, phần tin ở trạng thái pending và không tự gửi lại. Kiểm tra hai nơi trước khi quyết định gửi lại. Đây là chống trùng, không bảo đảm giao thư đúng một lần trong mọi sự cố.
-
-Nếu có trình truy vấn SQL trong mạng nội bộ, có thể kiểm tra số lượng mà không đọc dữ liệu riêng.
-
-```sql
-SELECT mode, state, count(*) FROM public.ant_jobs GROUP BY mode, state;
-SELECT state, count(*) FROM public.ant_deliveries WHERE part > 0 GROUP BY state;
+```json
+{"status":"ok","phase":5,"chat":"direct","mode":"send","postgres":"ok"}
 ```
 
-| Dấu hiệu | Kiểm tra |
-|---|---|
-| `startup failed` | Kiểm tra DATABASE_URL, tài khoản ứng dụng, quyền tạo bảng trong public, cùng project và URI nội bộ. Giữ TLS, không mở public để thử. |
-| /ready trả 404 hoặc mode off | Kiểm tra nhánh deploy, thư mục build và biến runtime ANT_REPLY_MODE. |
-| /ready trả 503 | Kiểm tra addon, log và kết nối. Nếu không ghi được webhook, ANT trả 503 trước khi gửi Gmail. |
-| Không thấy phản hồi | Kiểm tra email đã gửi, DOT_EMAIL, POST /webhook, gmail.readonly, Google Refresh Token, chế độ và threadId trong request 03 của Postman. Refresh token OAuth External ở Testing cho Gmail có thể hết hạn sau 7 ngày. |
-| Chưa xác nhận gửi Zalo | Kiểm tra ADMIN_ID, ZALO_BOT_TOKEN, nhắn riêng bot và Gmail. Không dùng lệnh thay đổi dữ liệu để thử lại. |
+## Kiểm tra thực tế
 
-## 6. Kiểm thử tùy chọn trên máy phát triển
+Nhắn riêng “Anh đang chọn giữa Trắng và Đen. Hãy hỏi anh thích màu nào. Chỉ trò chuyện, không sửa website.” Chờ Dot hỏi, rồi nhắn “Màu thứ hai nhé. Anh vừa chọn màu gì?” Kết quả mong đợi là Đen. Xem trong Gmail để kiểm tra hai lượt cùng chuỗi thư và thư gửi sau chỉ chứa nội dung mới.
 
-Dùng Python 3.12 và PostgreSQL thử nghiệm riêng. Cài `python -m pip install -r requirements-dev.txt`. Đặt biến cục bộ `ANT_TEST_DATABASE_URL` trỏ đến DB thử nghiệm, tài khoản có quyền tạo schema. Chạy `python -m unittest discover -s tests -v`. Các kiểm thử tích hợp tạo và dọn schema tạm riêng. Nếu thiếu biến thử nghiệm, các kiểm thử PostgreSQL bị bỏ qua. Không cần mở database Northflank ra Internet để làm bước này.
+Nếu chưa nhận phản hồi, xem hộp Đã gửi, thư trả lời của Dot và log Northflank. /ready kiểm tra worker và database, không kiểm tra Dot. Nếu không xác minh được quan hệ thư, địa chỉ gửi hoặc kết quả gửi, ANT báo lỗi riêng và không tự gửi lại lệnh. Hãy kiểm tra Gmail trước khi thử lại, nhất là với lệnh sửa dữ liệu. Không chia sẻ token, URI hay mật khẩu.
 
-## Tài liệu đối chiếu
+Chế độ preview vẫn gửi lệnh thật và có xác nhận, nhưng không chuyển câu trả lời về Zalo. Chế độ off bỏ theo dõi và gửi mỗi tin dưới dạng một email riêng.
 
-- [Hạn mức Sandbox](https://northflank.com/docs/v1/application/billing/pricing-on-northflank)
-- [Tạo PostgreSQL](https://northflank.com/docs/v1/application/databases-and-persistence/deploy-databases-on-northflank/deploy-postgresql-on-northflank)
-- [Liên kết secret của addon](https://northflank.com/docs/v1/application/databases-and-persistence/connect-database-secrets-to-workloads)
-- [Thời hạn OAuth](https://developers.google.com/identity/protocols/oauth2#expiration)
+## Kiểm thử cho lập trình viên
+
+Dùng Python 3.12. Cài python -m pip install -r requirements-dev.txt và đặt ANT_TEST_DATABASE_URL trỏ tới PostgreSQL thử nghiệm có quyền tạo schema. Chạy python -m unittest discover -s tests -v. Dùng database thử nghiệm riêng. Nếu không đặt biến, các bài tích hợp PostgreSQL tự bỏ qua. Gmail, Dot và Zalo trong bộ test là mô phỏng.
