@@ -92,7 +92,7 @@ class Tests(unittest.TestCase):
 
     def test_private(self):
         self.run_job()
-        self.push.assert_called_once_with("private-admin", "Dot\nĐã cập nhật 49/53 ảnh")
+        self.push.assert_called_once_with("private-admin", "Đã cập nhật 49/53 ảnh")
 
     def test_multiple_and_restart(self):
         self.run_job()
@@ -101,7 +101,7 @@ class Tests(unittest.TestCase):
             c.execute("UPDATE ant_jobs SET due_at=now()")
         self.listener().tick()
         self.assertEqual(self.push.call_count, 2)
-        self.push.assert_called_with("private-admin", "Dot\nBổ sung")
+        self.push.assert_called_with("private-admin", "Bổ sung")
 
     def test_reject_others(self):
         self.rows[1:] = [incoming("a", sender="foo@example.org"), incoming("b", auth="fail"),
@@ -211,7 +211,7 @@ class Tests(unittest.TestCase):
                 self.assertEqual(post().status_code,200)
                 self.assertEqual(post().status_code,200)
                 gmail.assert_called_once_with("Chỉ xem!")
-                zalo.assert_called_once_with("G","ANT đã gửi email tới Dot.")
+                zalo.assert_called_once_with("A","ANT đã gửi email tới Dot.")
                 with self.store.db() as c:
                     self.assertEqual(c.execute("SELECT state,thread_id,mode FROM ant_jobs").fetchall(),
                                      [("watching","t","preview")])

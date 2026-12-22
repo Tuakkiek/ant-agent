@@ -1,16 +1,16 @@
 """Đọc các luồng Gmail do ANT vừa tạo. Chạy một worker, một replica."""
 import logging
 import os
-import re
 import time
 from threading import Event, Thread
 from urllib.parse import quote
 
-from .dot_reply import header, is_dot, reply_text
+from .dot_reply import reply_text
+from .mail_headers import received
 from .pg_store import Store
 
 LOG = logging.getLogger("uvicorn.error")
-POLL = 30
+POLL = 5
 
 
 def chunks(text):
@@ -23,27 +23,6 @@ def chunks(text):
         pos = pos if pos > 450 else 940
         yield text[:pos].rstrip()
         text = text[pos:].lstrip()
-
-
-def replies(thread, sent_id, address):
-    """Không xét thư trước mốc ANT gửi, kể cả khi trùng chủ đề."""
-    rows = thread.get("messages", [])
-    sent = next((m for m in rows if m.get("id") == sent_id and
-                 "SENT" in m.get("labelIds", [])), None)
-    if not sent:
-        return
-    marker = header(sent.get("payload", {}), "Message-ID")
-    if not marker or not sent.get("internalDate"):
-        return
-    for m in sorted(rows, key=lambda row: int(row.get("internalDate", 0))):
-        if (not m.get("id") or m.get("threadId") != thread.get("id")
-                or int(m.get("internalDate", 0)) < int(sent["internalDate"])
-                or not is_dot(m, address)):
-            continue
-        p = m.get("payload", {})
-        refs = header(p, "References") + " " + header(p, "In-Reply-To")
-        if marker in re.findall(r"<[^<>]+>", refs):
-            yield m
 
 
 class Listener:
@@ -78,9 +57,9 @@ class Listener:
             if state != "new":
                 return
             if self.mode == "send":
-                prefix = "Dot" if len(items) == 1 else f"Dot ({i}/{len(items)})"
+                prefix = "" if len(items) == 1 else f"({i}/{len(items)})\n"
                 try:
-                    outcome = self.push(self.admin, f"{prefix}\n{text}")
+                    outcome = self.push(self.admin, prefix + text)
                     if not isinstance(outcome, dict) or outcome.get("ok") is not True:
                         raise RuntimeError("Chưa có xác nhận Zalo")
                 except Exception as exc:
@@ -109,8 +88,10 @@ class Listener:
                 thread = self.fetch(tid, self.token)
                 if thread.get("id") != tid:
                     raise ValueError("Sai luồng")
-                for msg in replies(thread, sent, self.address):
+                ids = self.store.sent_ids(self.mode, self.address, self.admin, tid)
+                for msg in received(thread, ids, self.address):
                     self.deliver(msg)
+                if next(received(thread, {sent}, self.address), None):
                     delay = 300
             except Exception as exc:
                 code = getattr(getattr(exc, "response", None), "status_code", None)
@@ -130,11 +111,11 @@ class Listener:
             self.stop.wait(POLL)
 
 
-def get_thread(tid, token):
+def get_thread(tid, token, *, metadata=False):
     import requests
     url = "https://gmail.googleapis.com/gmail/v1/users/me/threads/" + quote(tid, safe="")
     response = requests.get(url, headers={"Authorization": f"Bearer {token}"},
-                            params={"format": "full"}, timeout=20, allow_redirects=False)
+                            params={"format": "metadata" if metadata else "full"}, timeout=20, allow_redirects=False)
     response.raise_for_status()
     return response.json()
 

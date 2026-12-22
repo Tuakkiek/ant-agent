@@ -27,7 +27,7 @@ class Tests(unittest.TestCase):
             raw=post.call_args.kwargs["json"]["raw"]
             m=BytesParser(policy=policy.default).parsebytes(base64.urlsafe_b64decode(raw))
             self.assertEqual(m["To"],"dot@example.org")
-            self.assertEqual(m.get_content().strip(),task)
+            self.assertEqual(m.get_content().replace("\r\n","\n").strip(),task)
             subjects.add(m["Subject"])
         self.assertEqual(len(subjects),2)
 

@@ -16,7 +16,7 @@ class Store:
 
     def db(self):
         # Mỗi thao tác ngắn là một giao dịch. Không giữ kết nối khi gọi Google/Zalo.
-        return psycopg.connect(self._dsn, connect_timeout=5, application_name="ant_phase4",
+        return psycopg.connect(self._dsn, connect_timeout=5, application_name="ant_chat",
                                options="-c statement_timeout=10000 -c lock_timeout=4000 -c search_path=public")
 
     def init(self):
@@ -83,6 +83,24 @@ class Store:
             c.execute("DELETE FROM ant_jobs WHERE created_at < now() - interval '24 hours'")
             c.execute("DELETE FROM ant_deliveries WHERE created_at < now() - interval '48 hours'")
 
+    def latest(self, mode, address, admin):
+        # Dùng lại các mã Gmail mà Phase 4 đã có. Một ADMIN nói chuyện với một Dot.
+        with self.db() as c:
+            return c.execute("""
+                SELECT sent_id,thread_id FROM ant_jobs
+                WHERE mode=%s AND address=%s AND admin_id=%s AND state='watching'
+                  AND created_at>=now()-interval '24 hours'
+                ORDER BY created_at DESC, message_id DESC LIMIT 1""",
+                (mode,address,admin)).fetchone()
+
+    def sent_ids(self, mode, address, admin, tid):
+        with self.db() as c:
+            rows = c.execute("""
+                SELECT sent_id FROM ant_jobs WHERE mode=%s AND address=%s AND admin_id=%s
+                AND state='watching' AND thread_id=%s AND created_at>=now()-interval '24 hours'
+                """,(mode,address,admin,tid)).fetchall()
+            return {row[0] for row in rows}
+
     def claim(self, mode, address, admin):
         # Sau khi worker dừng đột ngột, worker mới có thể tiếp tục sau tối đa 2 phút.
         with self.db() as c:
@@ -91,6 +109,12 @@ class Store:
                     SELECT sent_id FROM ant_jobs
                     WHERE state='watching' AND mode=%s AND address=%s AND admin_id=%s
                       AND due_at<=now() AND created_at>=now()-interval '24 hours'
+                      AND NOT EXISTS (
+                          SELECT 1 FROM ant_jobs newer
+                          WHERE newer.thread_id=ant_jobs.thread_id AND newer.state='watching'
+                            AND newer.address=ant_jobs.address AND newer.admin_id=ant_jobs.admin_id
+                            AND newer.mode=ant_jobs.mode
+                            AND (newer.created_at,newer.message_id)>(ant_jobs.created_at,ant_jobs.message_id))
                     ORDER BY due_at, created_at LIMIT 1 FOR UPDATE SKIP LOCKED
                 )
                 UPDATE ant_jobs j SET due_at=now()+interval '2 minutes'
@@ -99,8 +123,10 @@ class Store:
 
     def schedule(self, sent, seconds):
         with self.db() as c:
-            c.execute("""UPDATE ant_jobs SET due_at=now()+%s*interval '1 second'
-                         WHERE sent_id=%s""", (seconds, sent))
+            c.execute("""UPDATE ant_jobs SET due_at=now()+
+                         (CASE WHEN %s=5 AND created_at<now()-interval '2 minutes' THEN 30 ELSE %s END)
+                         *interval '1 second'
+                         WHERE sent_id=%s""", (seconds,seconds,sent))
 
     def done(self, mid):
         with self.db() as c:
