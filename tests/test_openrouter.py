@@ -86,6 +86,11 @@ class Tests(unittest.TestCase):
         d["message"]["caption"]="K70E 12/256"
         self.assertEqual(extract(cfg,d),("A","1","[Ảnh người dùng gửi] K70E 12/256",
                                           "https://res.cloudinary.com/demo/image.jpg"))
+        d["message"]["album_id"]="album-1"
+        self.assertEqual(extract(cfg,d)[-1],"album-1")
+        d["message"].pop("album_id")
+        d["message"]["media_group_id"]="album-2"
+        self.assertEqual(extract(cfg,d)[-1],"album-2")
         d["message"]["chat"]={"id":"G","chat_type":"GROUP"}
         self.assertIsNone(extract(cfg,d))
         d["message"]["caption"]="@ANT Agent K70E"

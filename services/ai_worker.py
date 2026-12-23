@@ -70,6 +70,15 @@ class Worker:
             return
         try:
             history = self.store.history(c,row)
+            image_urls = None
+            if row.get("kind") == "vision_album" and row.get("image_group_id"):
+                grouped = self.store.image_group(c,row)
+                if not grouped:
+                    self.notice(c,row,"image_download")
+                    return
+                group, members = grouped
+                image_urls = [member["photo_url"] for member in members]
+                row["input_text"] = group["context_text"] or row.get("input_text") or "Nhận diện toàn bộ album"
             def reserve():
                 self.last_heartbeat=time.monotonic()
                 return self.store.reserve_extra(c,row)
@@ -78,7 +87,7 @@ class Worker:
                 self.store.record_usage(c,row,meta)
                 LOG.info("ANT AI job=%s model=%s cost=%s searches=%s",row["id"],meta["model"],meta["cost"],meta["web_search_requests"])
             result = self.client.chat(history,row["input_text"],photo_url=row.get("photo_url"),
-                                      reserve=reserve,observe=observe)
+                                      photo_urls=image_urls, reserve=reserve,observe=observe)
         except AIError as exc:
             LOG.warning("ANT OpenRouter job=%s code=%s attempt=%s",row["id"],exc.code,count)
             if exc.retry and count<self.cfg.attempts and exc.delay<=120:
@@ -86,6 +95,8 @@ class Worker:
             else:
                 self.notice(c,row,exc.code)
             return
+        if row.get("kind") == "vision_album" and row.get("image_group_id"):
+            self.store.close_image_group(c,row)
         self.store.save_answer(c,row,result)
         LOG.info("ANT OpenRouter job=%s generated",row["id"])
 

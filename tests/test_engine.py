@@ -94,6 +94,30 @@ class EngineTests(unittest.TestCase):
         self.assertFalse(json.loads(calls[3]["messages"][-1]["content"])["verified"])
         self.assertAlmostEqual(answer.cost,.013)
 
+    def test_vision_sends_album_images_in_one_request(self):
+        result={"brand":"vivo","model":"X100s","color":"đen","ram_gb":16,"storage_gb":512,
+                "possible_models":["vivo X100s"],"evidence":["mặt trước và cạnh viền khớp"],"requires_verification":False}
+        client,calls=create(cfg(),[response({"content":json.dumps(result)})])
+        with patch("services.openrouter_client.download_image",side_effect=["data:image/jpeg;base64,one", "data:image/jpeg;base64,two"]):
+            answer=client.chat([],"Nhận diện album",photo_urls=["https://res.cloudinary.com/1.jpg","https://res.cloudinary.com/2.jpg"])
+        self.assertIn("X100s",answer.text)
+        self.assertEqual(len(calls),1)
+        content=calls[0]["messages"][-1]["content"]
+        self.assertEqual([item["image_url"]["url"] for item in content[1:]],
+                         ["data:image/jpeg;base64,one","data:image/jpeg;base64,two"])
+
+    def test_vision_album_splits_at_configured_limit(self):
+        result={"brand":"vivo","model":"X100s","color":"đen","ram_gb":None,"storage_gb":None,
+                "possible_models":["vivo X100s"],"evidence":["logo"],"requires_verification":False}
+        c=replace(cfg(),vision_max_images=2)
+        client,calls=create(c,[response({"content":json.dumps(result)}),response({"content":json.dumps(result)})])
+        urls=[f"https://res.cloudinary.com/{i}.jpg" for i in range(3)]
+        with patch("services.openrouter_client.download_image",side_effect=[f"data:{i}" for i in range(3)]):
+            client.chat([],"album",photo_urls=urls)
+        self.assertEqual(len(calls),2)
+        self.assertEqual(len(calls[0]["messages"][-1]["content"]),3)
+        self.assertEqual(len(calls[1]["messages"][-1]["content"]),2)
+
     def test_vision_escalates_when_ambiguous(self):
         a={"brand":"Redmi","model":None,"color":"Trắng","ram_gb":None,"storage_gb":None,
            "possible_models":["K70","K70E"],"evidence":["logo"],"requires_verification":True}

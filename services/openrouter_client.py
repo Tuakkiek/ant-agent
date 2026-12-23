@@ -153,7 +153,7 @@ class OpenRouter:
         except (ValueError,KeyError,IndexError,TypeError,AttributeError):
             raise AIError("invalid_response") from None
 
-    def chat(self, history, text, *, photo_url=None, reserve=None, observe=None):
+    def chat(self, history, text, *, photo_url=None, photo_urls=None, reserve=None, observe=None):
         """First HTTP call is booked by Worker; reserve() books each subsequent call.
         observe() records sanitized use metadata even for incomplete HTTP-200 results.
         No side-effect tools; a retry is safe but can incur duplicate AI spend."""
@@ -195,42 +195,57 @@ class OpenRouter:
             return Answer(text[:12000],last["request_id"],last["model"],
                           total("prompt_tokens"),total("completion_tokens"),total("cost"))
 
-        if photo_url:
+        vision_urls = list(photo_urls or ([] if not photo_url else [photo_url]))
+        if vision_urls:
             if not cfg.vision_enabled:
                 raise AIError("vision_disabled")
-            try:
-                image=download_image(photo_url,cfg)
-            except MediaError as e:
-                raise AIError(str(e)) from None
-            prompt=("Nhận diện điện thoại chính trong ảnh; bỏ qua máy ở nền. Dùng caption và các lượt trước làm ngữ cảnh, "
+            images=[]
+            for url in vision_urls:
+                try:
+                    images.append(download_image(url,cfg))
+                except MediaError as e:
+                    raise AIError(str(e)) from None
+            batches=[images[i:i+cfg.vision_max_images] for i in range(0,len(images),cfg.vision_max_images)]
+            prompt=("Phân tích tổng thể bộ ảnh điện thoại; mỗi ảnh có thể là mặt trước, mặt sau hoặc cạnh viền của cùng thiết bị. "
+                    "Đối chiếu các ảnh với nhau, không đếm cùng một máy thành nhiều máy. Nếu có nhiều điện thoại hoặc màu sắc, "
+                    "phân loại từng nhóm ảnh theo đúng sản phẩm và màu tương ứng. Dùng caption và các lượt trước làm ngữ cảnh, "
                     "phân biệt dữ liệu nhìn thấy trực tiếp và tên do người dùng cung cấp. "
                     "Không suy đoán RAM/ROM; không khẳng định model chỉ dựa vào hình dáng tương tự. "
                     "Trả một JSON object duy nhất, không Markdown, đúng các field: "
                     "brand, model, color (string hoặc null), ram_gb, storage_gb (integer hoặc null), "
-                    "possible_models, evidence (array string), requires_verification (boolean). "
+                    "possible_models, evidence (array string), requires_verification (boolean). Với nhiều sản phẩm, "
+                    "model và color có thể mô tả nhóm chính; ghi các nhóm phân loại trong evidence. "
                     "Đặt requires_verification=true nếu model/màu mơ hồ hoặc mâu thuẫn. Không trả IMEI, serial, tài khoản.")
-            messages=[{"role":"system","content":prompt},*history,
-                      {"role":"user","content":[{"type":"text","text":text},
-                                               {"type":"image_url","image_url":{"url":image}}]}]
-            result=None
-            for advanced in (False,True):
-                try:
-                    msg,_=call(messages,advanced)
-                    result=visual_json(msg.get("content"))
-                except ValueError:
-                    if advanced:
-                        break
-                    continue
-                except AIError as e:
-                    if e.code=="incomplete":
+            results=[]
+            for batch in batches:
+                messages=[{"role":"system","content":prompt},*history,
+                          {"role":"user","content":[{"type":"text","text":text},
+                          *({"type":"image_url","image_url":{"url":image}} for image in batch)]}]
+                result=None
+                for advanced in (False,True):
+                    try:
+                        msg,_=call(messages,advanced)
+                        result=visual_json(msg.get("content"))
+                    except ValueError:
                         if advanced:
                             break
                         continue
-                    raise
-                if result["model"] and result["color"] and not result["requires_verification"] and len(result["possible_models"])<=1:
-                    break
-            if result is None:
-                raise AIError("vision_invalid")
+                    except AIError as e:
+                        if e.code=="incomplete":
+                            if advanced:
+                                break
+                            continue
+                        raise
+                    if result["model"] and result["color"] and not result["requires_verification"] and len(result["possible_models"])<=1:
+                        break
+                if result is None:
+                    raise AIError("vision_invalid")
+                results.append(result)
+            result=results[0]
+            if len(results)>1:
+                result={**result,"evidence":[e for item in results for e in item["evidence"]],
+                        "possible_models":list(dict.fromkeys(m for item in results for m in item["possible_models"])),
+                        "requires_verification":any(item["requires_verification"] for item in results)}
             def value(k):return str(result[k]) if result[k] is not None else "Chưa xác định"
             uncertain=(result["requires_verification"] or not result["model"] or not result["color"]
                        or len(result["possible_models"])>1)

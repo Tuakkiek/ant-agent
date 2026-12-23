@@ -47,6 +47,8 @@ class Settings:
     catalog_mode: str = "disabled"
     search_results: int = 5
     search_total: int = 10
+    vision_max_images: int = 20
+    vision_group_wait: int = 5
 
     @classmethod
     def load(cls):
@@ -98,4 +100,6 @@ class Settings:
                    number("OPENROUTER_ADVANCED_MAX_TOKENS", 4096, 512, 8192),
                    number("ANT_MAX_JOB_AI_CALLS", 6, 2, 10),
                    boolean("ANT_WEB_SEARCH_ENABLED", "true"), boolean("ANT_VISION_ENABLED", "true"),
-                   hosts, number("ANT_IMAGE_MAX_MB", 6, 1, 10), mode, results, total)
+                   hosts, number("ANT_IMAGE_MAX_MB", 6, 1, 10), mode, results, total,
+                   number("ANT_VISION_MAX_IMAGES", 20, 1, 50),
+                   number("ANT_VISION_GROUP_WAIT_SECONDS", 5, 1, 30))

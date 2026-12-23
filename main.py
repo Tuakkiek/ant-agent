@@ -101,6 +101,9 @@ def extract(cfg,data):
         text=rest.strip()
     elif chat.get("chat_type")!="PRIVATE":
         return None
+    album = msg.get("album")
+    album_id = read_id(msg.get("album_id") or msg.get("media_group_id") or
+                       (album.get("id") if isinstance(album,dict) else None))
     if is_image:
         url=msg.get("photo_url")
         try:
@@ -110,7 +113,8 @@ def extract(cfg,data):
         if not is_allowed_image_host(host, cfg.image_hosts):
             # Only host, never signed photo URL, token, message or image bytes.
             LOG.info("ANT image webhook host=%s (not allowlisted)",host)
-        return cid,mid,("[Ảnh người dùng gửi] "+text).strip(),url
+        event=(cid,mid,("[Ảnh người dùng gửi] "+text).strip(),url)
+        return event+(album_id,) if album_id else event
     return (cid,mid,text) if text else None
 
 
@@ -134,7 +138,12 @@ async def webhook(request: Request):
     if not event:
         return {"ok":True}
     try:
-        accepted=await asyncio.to_thread(request.app.state.store.enqueue,*event)
+        if len(event)==5:
+            accepted=await asyncio.to_thread(request.app.state.store.enqueue_image,*event)
+        elif await asyncio.to_thread(request.app.state.store.attach_image_context,event[0],event[2]):
+            accepted=True
+        else:
+            accepted=await asyncio.to_thread(request.app.state.store.enqueue,*event)
     except QueueFull:
         raise HTTPException(status_code=503,detail="ANT queue busy") from None
     except Exception as exc:

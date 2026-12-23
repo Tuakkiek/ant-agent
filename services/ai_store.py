@@ -38,6 +38,23 @@ class Store:
                 cost numeric, UNIQUE(chat_id,message_id)
               )""")
             c.execute("ALTER TABLE ant_ai_jobs ADD COLUMN IF NOT EXISTS photo_url text")
+            c.execute("ALTER TABLE ant_ai_jobs ADD COLUMN IF NOT EXISTS image_group_id bigint")
+            c.execute("""CREATE TABLE IF NOT EXISTS ant_ai_image_groups (
+                id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                admin_id text NOT NULL, chat_id text NOT NULL, album_id text,
+                context_text text NOT NULL DEFAULT '', due_at timestamptz NOT NULL,
+                created_at timestamptz NOT NULL DEFAULT now(), state text NOT NULL DEFAULT 'open'
+              )""")
+            c.execute("ALTER TABLE ant_ai_image_groups DROP CONSTRAINT IF EXISTS ant_ai_image_groups_admin_id_chat_id_album_id_key")
+            c.execute("""CREATE UNIQUE INDEX IF NOT EXISTS ant_ai_image_groups_open_key
+                         ON ant_ai_image_groups(admin_id,chat_id,album_id) WHERE state='open'""")
+            c.execute("""CREATE TABLE IF NOT EXISTS ant_ai_image_members (
+                id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                group_id bigint NOT NULL REFERENCES ant_ai_image_groups(id) ON DELETE CASCADE,
+                message_id text NOT NULL, photo_url text NOT NULL,
+                UNIQUE(group_id, message_id)
+              )""")
+            c.execute("CREATE INDEX IF NOT EXISTS ant_ai_image_groups_due_idx ON ant_ai_image_groups(state,due_at)")
             c.execute("""CREATE INDEX IF NOT EXISTS ant_ai_head_idx ON ant_ai_jobs(admin_id,id)
                          WHERE state IN ('queued','running','ready','delivering')""")
             c.execute("""CREATE INDEX IF NOT EXISTS ant_ai_chat_idx ON ant_ai_jobs(admin_id,chat_id,id DESC)
@@ -71,6 +88,71 @@ class Store:
                   completion_tokens,cost,web_search_requests) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
                   (row["id"],self.cfg.admin,data["request_id"],data["model"],data["prompt_tokens"],
                    data["completion_tokens"],data["cost"],data["web_search_requests"]))
+
+    def enqueue_image(self, chat, message, body, photo_url, album_id=None):
+        """Persist one image into a rolling, chat-scoped group. The group job is delayed."""
+        with self.connect() as c:
+            c.execute("INSERT INTO ant_ai_limits(admin_id) VALUES(%s) ON CONFLICT DO NOTHING", (self.cfg.admin,))
+            c.execute("SELECT admin_id FROM ant_ai_limits WHERE admin_id=%s FOR UPDATE", (self.cfg.admin,))
+            now_wait = self.cfg.vision_group_wait
+            if c.execute("""SELECT 1 FROM ant_ai_image_members m
+                JOIN ant_ai_image_groups g ON g.id=m.group_id
+                WHERE g.admin_id=%s AND g.chat_id=%s AND m.message_id=%s LIMIT 1""",
+                (self.cfg.admin,chat,message)).fetchone():
+                return False
+            if album_id:
+                group = c.execute("""SELECT * FROM ant_ai_image_groups WHERE admin_id=%s AND chat_id=%s
+                    AND album_id=%s AND state='open' FOR UPDATE""", (self.cfg.admin,chat,album_id)).fetchone()
+            else:
+                group = c.execute("""SELECT * FROM ant_ai_image_groups WHERE admin_id=%s AND chat_id=%s
+                    AND album_id IS NULL AND state='open' AND due_at>=now()
+                    ORDER BY id DESC LIMIT 1 FOR UPDATE""", (self.cfg.admin,chat)).fetchone()
+            if group:
+                group_id = group["id"]
+                c.execute("""UPDATE ant_ai_image_groups SET due_at=now()+(%s*interval '1 second'),
+                    context_text=CASE WHEN %s<>'' THEN concat_ws(E'\\n',context_text,%s) ELSE context_text END
+                    WHERE id=%s""", (now_wait,body,body,group_id))
+            else:
+                pending = c.execute("""SELECT count(*) AS n FROM ant_ai_jobs WHERE admin_id=%s
+                    AND state IN ('queued','running','ready','delivering')""", (self.cfg.admin,)).fetchone()["n"]
+                if pending >= self.cfg.max_pending:
+                    raise QueueFull()
+                group = c.execute("""INSERT INTO ant_ai_image_groups(admin_id,chat_id,album_id,context_text,due_at)
+                    VALUES(%s,%s,%s,%s,now()+(%s*interval '1 second')) RETURNING id""",
+                    (self.cfg.admin,chat,album_id,body or '',now_wait)).fetchone()
+                group_id = group["id"]
+                c.execute("""INSERT INTO ant_ai_jobs(admin_id,chat_id,message_id,input_text,kind,image_group_id,due_at)
+                    VALUES(%s,%s,%s,%s,'vision_album',%s,now()+(%s*interval '1 second'))""",
+                    (self.cfg.admin,chat,"album:"+str(group_id),body or '',group_id,now_wait))
+            added = c.execute("""INSERT INTO ant_ai_image_members(group_id,message_id,photo_url)
+                VALUES(%s,%s,%s) ON CONFLICT DO NOTHING RETURNING id""", (group_id,message,photo_url)).fetchone()
+            if added:
+                c.execute("UPDATE ant_ai_jobs SET due_at=now()+(%s*interval '1 second') WHERE image_group_id=%s", (now_wait,group_id))
+            return bool(added)
+
+    def attach_image_context(self, chat, body):
+        if not body:
+            return False
+        with self.connect() as c:
+            group = c.execute("""SELECT id FROM ant_ai_image_groups WHERE admin_id=%s AND chat_id=%s
+                AND state='open' AND due_at>=now() ORDER BY id DESC LIMIT 1 FOR UPDATE""", (self.cfg.admin,chat)).fetchone()
+            if not group:
+                return False
+            c.execute("""UPDATE ant_ai_image_groups SET context_text=concat_ws(E'\\n',context_text,%s)
+                WHERE id=%s""", (body,group["id"]))
+            c.execute("UPDATE ant_ai_jobs SET input_text=concat_ws(E'\\n',input_text,%s) WHERE image_group_id=%s",
+                      (body,group["id"]))
+            return True
+
+    def image_group(self,c,row):
+        group = c.execute("SELECT * FROM ant_ai_image_groups WHERE id=%s AND state='open' FOR UPDATE", (row["image_group_id"],)).fetchone()
+        if not group:
+            return None
+        members = c.execute("SELECT message_id,photo_url FROM ant_ai_image_members WHERE group_id=%s ORDER BY id", (group["id"],)).fetchall()
+        return group, members
+
+    def close_image_group(self,c,row):
+        c.execute("UPDATE ant_ai_image_groups SET state='closed' WHERE id=%s", (row["image_group_id"],))
 
     def enqueue(self, chat, message, body, photo_url=None):
         with self.connect() as c:
@@ -125,6 +207,8 @@ class Store:
                       (self.cfg.admin,))
             c.execute("DELETE FROM ant_ai_calls WHERE created_at<now()-interval '30 days'")
             c.execute("DELETE FROM ant_ai_usage WHERE created_at<now()-interval '30 days'")
+            c.execute("""DELETE FROM ant_ai_image_groups WHERE admin_id=%s
+                         AND created_at<now()-interval '30 days'""", (self.cfg.admin,))
 
     def recover(self,c):
         # Any previous owner must have released the lock. AI calls can be retried

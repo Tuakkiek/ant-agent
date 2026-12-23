@@ -11,7 +11,7 @@ Zalo -> POST /webhook (secret, admin/group ACL, dedup) -> hàng đợi PostgreSQ
 - Lite Low mặc định. Model và reasoning qua env.
 - Chat context: 10 lượt thành công, giới hạn 12.000 ký tự, riêng từng chat; /reset xóa nội dung hội thoại, giữ dấu chống trùng.
 - Web Search: LLM chọn function research_product; vòng con chỉ gửi query công khai và tool openrouter:web_search (Exa), thu URL từ annotations và đếm search_requests thực tế. Flash High chạy lại tối đa 1 lần nếu JSON/nguồn lỗi, thiếu nguồn hoặc cần kiểm chứng. Nguồn tìm được không đồng nghĩa tất cả claim đã xác minh.
-- Vision: message.image.received, photo_url và caption theo tài liệu webhook Zalo; ảnh từ hostname tin cậy, HTTPS, public DNS, không redirect, giới hạn bytes/format/pixels, chuyển JPEG 1600px (loại EXIF) rồi gửi data URL. Không chuyển URL ảnh vào history. Lite phân tích, Flash High nếu mơ hồ hoặc JSON không hợp lệ. Không đảm bảo đúng model; luôn là ứng viên để đối chiếu catalog. Ảnh tải chậm có thể hết hạn.
+- Vision: message.image.received, photo_url và caption theo tài liệu webhook Zalo; ảnh được gom bền vững theo album_id hoặc chat trong 5 giây sau ảnh cuối. Caption trước/sau cửa sổ gom được gắn vào nhóm. Ảnh từ hostname tin cậy, HTTPS, public DNS, không redirect, giới hạn bytes/format/pixels, chuyển JPEG 1600px (loại EXIF) rồi gửi data URL. Tối đa 20 ảnh/request (`ANT_VISION_MAX_IMAGES`), nhóm lớn được chia batch và hợp nhất báo cáo. Không chuyển URL ảnh vào history. Lite phân tích, Flash High nếu mơ hồ hoặc JSON không hợp lệ; mỗi lần nâng model gửi lại toàn batch. Không đảm bảo đúng model; luôn là ứng viên để đối chiếu catalog. Ảnh tải chậm có thể hết hạn.
 - Tool calling: tool allowlist, kiểm tra kiểu/field/range; truyền nguyên reasoning_details + tool_call_id trong cùng vòng hội thoại. Hai công cụ catalog chỉ mock, không có write. Không mở URL do AI chỉ định.
 - PostgreSQL: tự thêm photo_url vào ant_ai_jobs, bảng ant_ai_usage (metadata từng response); ant_ai_calls đếm từng HTTP request, kể cả lượt thứ hai để trả tool result và các lượt research. Dữ liệu legacy không xóa. Khi job kết thúc xóa URL ảnh khỏi hàng đợi. Retention mặc định 7 ngày nội dung, 30 ngày job/usage. /ready kiểm tra DB/worker, **không** kiểm tra số dư hoặc gọi OpenRouter.
 - Giới hạn 6 request AI/tác vụ mỗi lần thử, tối đa 2 lần thử job theo cấu hình đề nghị, 100 request/24h theo quota; limit kết quả Exa 5 mỗi lượt, 10 tổng/request. Phí search/server tool có thể phát sinh thêm; đây không phải giới hạn USD tuyệt đối. Giữ giới hạn $2 đã thiết lập trên key để tránh chi phí ngoài dự kiến; thay đổi nếu chủ dự án muốn.
@@ -69,6 +69,8 @@ ANT_WEBSITE_WRITE_ENABLED=false
 ANT_PRICE_SYNC_APPLY_ENABLED=false
 ANT_IMAGE_SYNC_APPLY_ENABLED=false
 ANT_PRODUCT_CREATE_ENABLED=false
+ANT_VISION_GROUP_WAIT_SECONDS=5
+ANT_VISION_MAX_IMAGES=20
 ```
 Dùng mock chỉ trong buổi test. Sau đó đổi ANT_CATALOG_MODE=disabled và rollout lại, đến khi API thật được nối. OPENROUTER_MODEL ưu tiên hơn tên cũ OPENROUTER_CHAT_MODEL; không đổi model nếu user đã test khác. Nếu model/provider 404 vì chính sách data_collection=deny hoặc parameters không được hỗ trợ, kiểm tra provider/capability; không tự nới privacy.
 
