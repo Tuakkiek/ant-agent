@@ -1,0 +1,102 @@
+from dataclasses import dataclass, field
+import os
+
+
+def required(name):
+    value = os.getenv(name, "").strip()
+    if not value:
+        raise ValueError("Missing " + name)
+    return value
+
+
+def number(name, default, low, high):
+    value = int(os.getenv(name, str(default)))
+    if not low <= value <= high:
+        raise ValueError("Invalid " + name)
+    return value
+
+
+@dataclass(frozen=True)
+class Settings:
+    admin: str
+    group: str
+    bot: str
+    secret: str = field(repr=False)
+    database: str = field(repr=False)
+    api_key: str = field(repr=False)
+    model: str
+    timeout: int
+    max_tokens: int
+    history_chars: int
+    history_turns: int
+    attempts: int
+    daily_calls: int
+    retention_days: int
+    max_pending: int
+    reasoning: str = "low"
+    advanced_model: str = "google/gemini-3.8-flash"
+    advanced_reasoning: str = "high"
+    advanced_tokens: int = 4096
+    max_job_calls: int = 6
+    search_enabled: bool = True
+    vision_enabled: bool = True
+    image_hosts: tuple[str, ...] = ()
+    image_max_mb: int = 6
+    catalog_mode: str = "disabled"
+    search_results: int = 5
+    search_total: int = 10
+
+    @classmethod
+    def load(cls):
+        if os.getenv("ANT_AI_PROVIDER", "openrouter").strip().lower() != "openrouter":
+            raise ValueError("ANT_AI_PROVIDER must be openrouter")
+        if os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1").rstrip("/") != "https://openrouter.ai/api/v1":
+            raise ValueError("OPENROUTER_BASE_URL must be official")
+        for flag in ("ANT_WEBSITE_WRITE_ENABLED", "ANT_PRICE_SYNC_APPLY_ENABLED",
+                     "ANT_IMAGE_SYNC_APPLY_ENABLED", "ANT_PRODUCT_CREATE_ENABLED"):
+            if os.getenv(flag, "false").lower() != "false":
+                raise ValueError(flag + " is not implemented in this release")
+        admin, group = required("ADMIN_ID"), required("GROUP_ID")
+        bot = required("BOT_NAME").removeprefix("@").strip()
+        if not bot or admin == group:
+            raise ValueError("Invalid Zalo config")
+        required("ZALO_BOT_TOKEN")
+        database = os.getenv("DATABASE_URL", "").strip() or required("POSTGRES_URI")
+        if not database.startswith(("postgresql://", "postgres://")):
+            raise ValueError("Invalid PostgreSQL config")
+        def boolean(name, default):
+            value = os.getenv(name, default).strip().lower()
+            if value not in ("true", "false"):
+                raise ValueError("Invalid " + name)
+            return value == "true"
+
+        model = os.getenv("OPENROUTER_MODEL", "").strip() or os.getenv("OPENROUTER_CHAT_MODEL", "").strip() or "google/gemini-3.5-flash-lite"
+        advanced = os.getenv("OPENROUTER_ADVANCED_MODEL", "google/gemini-3.8-flash").strip()
+        effort = os.getenv("OPENROUTER_REASONING_EFFORT", "low").strip()
+        advanced_effort = os.getenv("OPENROUTER_ADVANCED_REASONING_EFFORT", "high").strip()
+        if not advanced or effort not in ("low", "medium", "high") or advanced_effort not in ("low", "medium", "high"):
+            raise ValueError("Invalid AI model configuration")
+        mode = os.getenv("ANT_CATALOG_MODE", "disabled").strip()
+        if mode not in ("disabled", "mock"):
+            raise ValueError("Invalid ANT_CATALOG_MODE")
+        hosts = tuple(h.strip().lower() for h in os.getenv("ANT_ALLOWED_IMAGE_HOSTS", "").split(",") if h.strip())
+        import re
+        if any(not re.fullmatch(r"[a-z0-9]+(?:[.-][a-z0-9]+)+", h) for h in hosts):
+            raise ValueError("Invalid image host allowlist")
+        results = number("ANT_SEARCH_MAX_RESULTS", 5, 1, 10)
+        total = number("ANT_SEARCH_MAX_TOTAL_RESULTS", 10, results, 10)
+        return cls(admin, group, bot, required("ZALO_WEBHOOK_SECRET"), database,
+                   required("OPENROUTER_API_KEY"), model,
+                   number("OPENROUTER_TIMEOUT_SECONDS", 60, 5, 120),
+                   number("OPENROUTER_MAX_TOKENS", 1800, 128, 8192),
+                   number("ANT_HISTORY_CHARS", 12000, 1000, 50000),
+                   number("ANT_HISTORY_TURNS", 10, 1, 30),
+                   number("ANT_MAX_AI_ATTEMPTS", 3, 1, 5),
+                   number("ANT_DAILY_AI_CALLS", 100, 1, 10000),
+                   number("ANT_HISTORY_DAYS", 7, 1, 30),
+                   number("ANT_MAX_PENDING", 30, 1, 200),
+                   effort, advanced, advanced_effort,
+                   number("OPENROUTER_ADVANCED_MAX_TOKENS", 4096, 512, 8192),
+                   number("ANT_MAX_JOB_AI_CALLS", 6, 2, 10),
+                   boolean("ANT_WEB_SEARCH_ENABLED", "true"), boolean("ANT_VISION_ENABLED", "true"),
+                   hosts, number("ANT_IMAGE_MAX_MB", 6, 1, 10), mode, results, total)

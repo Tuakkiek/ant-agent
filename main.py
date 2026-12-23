@@ -1,221 +1,145 @@
-"""ANT Phase 5 Chat. Zalo → Gmail → Dot. Tùy chọn nhận phản hồi riêng."""
-
+"""ANT OpenRouter v1. Zalo -> persistent PostgreSQL queue -> AI -> private Zalo."""
+import asyncio
+from contextlib import asynccontextmanager
+import json
 import logging
-import os
 import secrets
 import time
-from threading import Lock
-from contextlib import asynccontextmanager
-import asyncio
 
 from dotenv import load_dotenv
-from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request
 
-from services.gmail_listener import configured_listener
-from services.gmail_service import send_task_to_dot, reply_to_dot
+from services.settings import Settings
+from services.ai_store import Store, QueueFull
+from services.openrouter_client import OpenRouter
+from services.ai_worker import Worker
 from services.zalo_service import send_zalo_message
+from services.media import image_host, MediaError
 
 load_dotenv()
+LOG = logging.getLogger("uvicorn.error")
 
-
-ADMIN_ID = os.environ["ADMIN_ID"].strip()
-GROUP_ID = os.environ["GROUP_ID"].strip()
-BOT_NAME = os.environ["BOT_NAME"].strip().removeprefix("@").strip()
-WEBHOOK_SECRET = os.environ["ZALO_WEBHOOK_SECRET"]
-if not all((ADMIN_ID, GROUP_ID, BOT_NAME, WEBHOOK_SECRET.strip())):
-    raise RuntimeError("Thiếu cấu hình xác thực Zalo của ANT.")
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
+async def lifespan(app):
     try:
-        listener = await asyncio.to_thread(configured_listener, ADMIN_ID, GROUP_ID, send_zalo_message)
+        cfg=Settings.load()
+        store=Store(cfg)
+        await asyncio.to_thread(store.init)
+        worker=Worker(store,OpenRouter(cfg),send_zalo_message)
     except Exception as exc:
-        # Không cho chuỗi kết nối hoặc mật khẩu lọt vào traceback.
-        raise RuntimeError("ANT: startup failed. Check PostgreSQL, credentials, mode and permissions. "
-                           + type(exc).__name__) from None
-    app.state.listener = listener
-    app.state.inbox = asyncio.Lock()
-    if listener:
-        listener.worker.start()
+        # Avoid printing database URI, OpenRouter key or other raw exception messages.
+        raise RuntimeError("ANT startup failed: check runtime configuration and PostgreSQL ("+
+                           type(exc).__name__+")") from None
+    app.state.cfg,app.state.store,app.state.worker=cfg,store,worker
+    worker.thread.start()
     try:
         yield
     finally:
-        if listener:
-            listener.stop.set()
-            await asyncio.to_thread(listener.worker.join, 5)
+        worker.stop.set()
+        worker.wake.set()
+        await asyncio.to_thread(worker.thread.join,5)
 
 
-app = FastAPI(lifespan=lifespan)
-
-# Chỉ dùng RAM ở chế độ off để chạy Phase 3 khi không có PostgreSQL.
-processed_messages: dict[tuple[str, str], float] = {}
-message_lock = Lock()
-DEDUP_SECONDS = 24 * 60 * 60
+app=FastAPI(lifespan=lifespan)
 
 
 @app.get("/")
 def home():
-    return {"status": "ANT is running"}
-
-
-def memory_duplicate(key: tuple[str, str]) -> bool:
-    with message_lock:
-        now = time.monotonic()
-        expired = [
-            k for k, seen in processed_messages.items()
-            if now - seen >= DEDUP_SECONDS
-        ]
-        for k in expired:
-            del processed_messages[k]
-        if key in processed_messages:
-            return True
-        processed_messages[key] = now
-        return False
+    return {"status":"ANT is running"}
 
 
 @app.get("/ready")
-async def ready():
-    listener = getattr(app.state, "listener", None)
-    if listener is None:
-        return {"status": "ok", "mode": "off", "postgres": "disabled"}
+async def ready(request: Request):
+    worker=request.app.state.worker
     try:
-        await asyncio.to_thread(listener.store.ping)
-        if not listener.worker.is_alive():
-            raise RuntimeError("Worker stopped")
+        await asyncio.to_thread(request.app.state.store.ping)
+        if not worker.thread.is_alive() or time.monotonic()-worker.last_heartbeat>240:
+            raise RuntimeError("worker unavailable")
     except Exception:
-        raise HTTPException(status_code=503, detail="ANT not ready") from None
-    return {"status": "ok", "phase": 5, "chat": "direct", "mode": listener.mode, "postgres": "ok"}
+        raise HTTPException(status_code=503,detail="ANT not ready") from None
+    return {"status":"ok","ai_provider":"openrouter","postgres":"ok","worker":"ok",
+            "website_write":False, "features":{"vision":request.app.state.cfg.vision_enabled,
+            "web_search":request.app.state.cfg.search_enabled,"catalog_mode":request.app.state.cfg.catalog_mode},
+            "model":request.app.state.cfg.model,"advanced_model":request.app.state.cfg.advanced_model}
 
 
-def read_id(value) -> str:
-    if isinstance(value, str):
-        return value.strip()
+def read_id(value):
     if type(value) is int:
-        return str(value)
-    return ""
-
-
-def extract_command(chat_type: str, chat_id: str, text: str) -> str:
-    """Giữ nguyên nội dung, chỉ bỏ khoảng trắng ngoài cùng và tag đầu tin nhóm."""
-    text = text.strip()
-    if chat_type == "PRIVATE":
-        return text
-    if chat_type != "GROUP" or chat_id != GROUP_ID:
+        value=str(value)
+    if not isinstance(value,str):
         return ""
-
-    mention = f"@{BOT_NAME}"
-    if text[:len(mention)].casefold() != mention.casefold():
-        return ""
-    rest = text[len(mention):]
-    # Tránh nhận nhầm @TênBotKhác khi bot có tên @TênBot.
-    if not rest or not rest[0].isspace():
-        return ""
-    return rest.strip()
+    value=value.strip()
+    return value if 0<len(value)<=200 and "\x00" not in value else ""
 
 
-def reply_zalo(chat_id: str, text: str) -> None:
-    try:
-        send_zalo_message(chat_id, text)
-    except Exception as exc:
-        # Không ghi URL của Zalo vì URL có thể chứa bot token.
-        print(f"Zalo reply error: {type(exc).__name__}", flush=True)
-
-
-def process_command(command: str, key: tuple[str, str], listener) -> None:
-    chat_id = ADMIN_ID
-    # Không tra COMMANDS, không đổi chữ hoa/thường, không thực thi lệnh ở backend.
-    try:
-        previous = (listener.store.latest(listener.mode, listener.address, listener.admin)
-                    if listener else None)
-        if previous:
-            result = reply_to_dot(command, *previous)
-            if result.get("threadId") != previous[1]:
-                raise RuntimeError("Gmail chưa xác nhận chuỗi thư.")
-        else:
-            result = send_task_to_dot(command)
-        if not isinstance(result, dict) or not result.get("id"):
-            raise RuntimeError("Gmail chưa trả mã thư.")
-    except Exception as exc:
-        if listener:
-            try:
-                listener.store.uncertain(key)
-            except Exception as store_error:
-                logging.getLogger("uvicorn.error").error("ANT: check untracked job (%s)", type(store_error).__name__)
-        print(f"Gmail error: {type(exc).__name__}", flush=True)
-        # Không tự gửi lại vì Gmail có thể đã nhận thư trước khi kết nối bị ngắt.
-        reply_zalo(chat_id, "ANT chưa xác nhận được việc gửi thư. Hãy kiểm tra Gmail trước khi gửi lại.")
-        return
-
-    print("Gmail accepted", flush=True)
-    if listener:
+def extract(cfg,data):
+    if not isinstance(data,dict) or data.get("event_name") not in ("message.text.received","message.image.received"):
+        return None
+    msg=data.get("message")
+    if not isinstance(msg,dict):
+        return None
+    sender,chat=msg.get("from"),msg.get("chat")
+    if not isinstance(sender,dict) or not isinstance(chat,dict):
+        return None
+    if sender.get("is_bot") or read_id(sender.get("id"))!=cfg.admin:
+        return None
+    cid,mid=read_id(chat.get("id")),read_id(msg.get("message_id"))
+    is_image=data["event_name"]=="message.image.received"
+    text=msg.get("caption","") if is_image else msg.get("text")
+    if not cid or not mid or not isinstance(text,str):
+        return None
+    text=text.strip()
+    if chat.get("chat_type")=="GROUP":
+        mention="@"+cfg.bot
+        if cid!=cfg.group or text[:len(mention)].casefold()!=mention.casefold():
+            return None
+        rest=text[len(mention):]
+        if (not rest and not is_image) or (rest and not rest[0].isspace()):
+            return None
+        text=rest.strip()
+    elif chat.get("chat_type")!="PRIVATE":
+        return None
+    if is_image:
+        url=msg.get("photo_url")
         try:
-            # Chỉ thử lại việc lưu ID. Không tự động gọi lại API gửi email.
-            for attempt in range(3):
-                try:
-                    listener.store.track(key, result)
-                    break
-                except Exception:
-                    if attempt == 2:
-                        raise
-                    time.sleep(1 + attempt)
-        except Exception as exc:
-            print(f"ANT tracking error: {type(exc).__name__}", flush=True)
-            reply_zalo(chat_id, "Đã gửi thư. ANT chưa theo dõi được phản hồi, hãy kiểm tra Gmail.")
-            return
-    if not listener or listener.mode == "preview":
-        reply_zalo(chat_id, "ANT đã gửi email tới Dot.")
-
-
-async def ordered_command(command, key, listener):
-    async with app.state.inbox:
-        await asyncio.to_thread(process_command,command,key,listener)
+            host=image_host(url)
+        except MediaError:
+            return None
+        if host not in cfg.image_hosts:
+            # Only host, never signed photo URL, token, message or image bytes.
+            LOG.info("ANT image webhook host=%s (not allowlisted)",host)
+        return cid,mid,("[Ảnh người dùng gửi] "+text).strip(),url
+    return (cid,mid,text) if text else None
 
 
 @app.post("/webhook")
-async def webhook(request: Request, background_tasks: BackgroundTasks):
-    token = request.headers.get("X-Bot-Api-Secret-Token", "")
-    if not secrets.compare_digest(token.encode(), WEBHOOK_SECRET.encode()):
+async def webhook(request: Request):
+    cfg=request.app.state.cfg
+    secret=request.headers.get("X-Bot-Api-Secret-Token","")
+    if not secrets.compare_digest(secret.encode(),cfg.secret.encode()):
         raise HTTPException(status_code=403)
-
+    # Bound memory even with chunked transfer.
+    raw=bytearray()
+    async for part in request.stream():
+        raw.extend(part)
+        if len(raw)>65536:
+            raise HTTPException(status_code=413)
     try:
-        data = await request.json()
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid JSON") from None
-
-    if not isinstance(data, dict) or data.get("event_name") != "message.text.received":
-        return {"ok": True}
-    message = data.get("message")
-    if not isinstance(message, dict):
-        return {"ok": True}
-    sender = message.get("from")
-    chat = message.get("chat")
-    if not isinstance(sender, dict) or not isinstance(chat, dict):
-        return {"ok": True}
-    if sender.get("is_bot") or read_id(sender.get("id")) != ADMIN_ID:
-        return {"ok": True}
-
-    chat_id = read_id(chat.get("id"))
-    message_id = read_id(message.get("message_id"))
-    text = message.get("text")
-    if not chat_id or not message_id or not isinstance(text, str):
-        return {"ok": True}
-
-    command = extract_command(chat.get("chat_type"), chat_id, text)
-    if not command:
-        return {"ok": True}
-    key = (chat_id, message_id)
-    listener = app.state.listener
-    if listener is not None:
-        try:
-            accepted = await asyncio.to_thread(listener.reserve, key)
-        except Exception as exc:
-            logging.getLogger("uvicorn.error").warning("ANT: reservation failed (%s)", type(exc).__name__)
-            raise HTTPException(status_code=503, detail="ANT not ready") from None
-        if not accepted:
-            return {"ok": True}
-    elif memory_duplicate(key):
-        return {"ok": True}
-
-    print("ANT Phase 5 Chat: accepted text", flush=True)
-    background_tasks.add_task(ordered_command, command, key, listener)
-    return {"ok": True}
+        data=json.loads(raw)
+    except (ValueError,UnicodeError):
+        raise HTTPException(status_code=400,detail="Invalid JSON") from None
+    event=extract(cfg,data)
+    if not event:
+        return {"ok":True}
+    try:
+        accepted=await asyncio.to_thread(request.app.state.store.enqueue,*event)
+    except QueueFull:
+        raise HTTPException(status_code=503,detail="ANT queue busy") from None
+    except Exception as exc:
+        LOG.warning("ANT queue issue: %s",type(exc).__name__)
+        raise HTTPException(status_code=503,detail="ANT not ready") from None
+    if accepted:
+        request.app.state.worker.wake.set()
+    # Acknowledge only after the transaction commits. No model call here.
+    return {"ok":True}

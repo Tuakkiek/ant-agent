@@ -1,0 +1,302 @@
+{
+  "info": {
+    "name": "ANT - AI Engine Preview",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "description": "Mô phỏng webhook trên ANT của anh. Trả lời về Zalo admin thật; tất cả tool catalog chỉ mock. Không chia sẻ biến bí mật."
+  },
+  "variable": [
+    {
+      "key": "ANT_BASE_URL",
+      "value": "https://YOUR-ANT-BACKEND.code.run"
+    },
+    {
+      "key": "ADMIN_ID",
+      "value": ""
+    },
+    {
+      "key": "GROUP_ID",
+      "value": ""
+    },
+    {
+      "key": "BOT_NAME",
+      "value": "ANT"
+    },
+    {
+      "key": "ZALO_WEBHOOK_SECRET",
+      "value": ""
+    },
+    {
+      "key": "TEST_IMAGE_URL",
+      "value": "https://res.cloudinary.com/buddfgsi/image/upload/c_limit,w_480/f_auto/q_auto/v1797060117/trung-dong-nat/variants/7955f050-648b-4095-88ec-2ffa5bc0f7dc.png"
+    }
+  ],
+  "item": [
+    {
+      "name": "00 - Readiness",
+      "request": {
+        "method": "GET",
+        "url": "{{ANT_BASE_URL}}/ready"
+      }
+    },
+    {
+      "name": "01 - Chat",
+      "request": {
+        "method": "POST",
+        "url": "{{ANT_BASE_URL}}/webhook",
+        "header": [
+          {
+            "key": "X-Bot-Api-Secret-Token",
+            "value": "{{ZALO_WEBHOOK_SECRET}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"event_name\": \"message.text.received\",\n  \"message\": {\n    \"message_id\": \"{{$guid}}\",\n    \"from\": {\n      \"id\": \"{{ADMIN_ID}}\",\n      \"is_bot\": false\n    },\n    \"chat\": {\n      \"id\": \"{{ADMIN_ID}}\",\n      \"chat_type\": \"PRIVATE\"\n    },\n    \"text\": \"Anh tên Kiệt, nhớ mã ANT-72948 giúp anh\"\n  }\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "02 - Context",
+      "request": {
+        "method": "POST",
+        "url": "{{ANT_BASE_URL}}/webhook",
+        "header": [
+          {
+            "key": "X-Bot-Api-Secret-Token",
+            "value": "{{ZALO_WEBHOOK_SECRET}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"event_name\": \"message.text.received\",\n  \"message\": {\n    \"message_id\": \"{{$guid}}\",\n    \"from\": {\n      \"id\": \"{{ADMIN_ID}}\",\n      \"is_bot\": false\n    },\n    \"chat\": {\n      \"id\": \"{{ADMIN_ID}}\",\n      \"chat_type\": \"PRIVATE\"\n    },\n    \"text\": \"Mã lúc nãy là gì?\"\n  }\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "03 - Web search",
+      "request": {
+        "method": "POST",
+        "url": "{{ANT_BASE_URL}}/webhook",
+        "header": [
+          {
+            "key": "X-Bot-Api-Secret-Token",
+            "value": "{{ZALO_WEBHOOK_SECRET}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"event_name\": \"message.text.received\",\n  \"message\": {\n    \"message_id\": \"{{$guid}}\",\n    \"from\": {\n      \"id\": \"{{ADMIN_ID}}\",\n      \"is_bot\": false\n    },\n    \"chat\": {\n      \"id\": \"{{ADMIN_ID}}\",\n      \"chat_type\": \"PRIVATE\"\n    },\n    \"text\": \"Tra cứu Redmi K90 Pro Max bản Trung Quốc, nêu thông số và nguồn.\"\n  }\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "04 - Vision",
+      "request": {
+        "method": "POST",
+        "url": "{{ANT_BASE_URL}}/webhook",
+        "header": [
+          {
+            "key": "X-Bot-Api-Secret-Token",
+            "value": "{{ZALO_WEBHOOK_SECRET}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"event_name\": \"message.image.received\",\n  \"message\": {\n    \"message_id\": \"{{$guid}}\",\n    \"from\": {\n      \"id\": \"{{ADMIN_ID}}\",\n      \"is_bot\": false\n    },\n    \"chat\": {\n      \"id\": \"{{ADMIN_ID}}\",\n      \"chat_type\": \"PRIVATE\"\n    },\n    \"photo_url\": \"{{TEST_IMAGE_URL}}\",\n    \"caption\": \"Nhận diện model và màu, không suy đoán dung lượng.\"\n  }\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "05 - Mock price",
+      "request": {
+        "method": "POST",
+        "url": "{{ANT_BASE_URL}}/webhook",
+        "header": [
+          {
+            "key": "X-Bot-Api-Secret-Token",
+            "value": "{{ZALO_WEBHOOK_SECRET}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"event_name\": \"message.text.received\",\n  \"message\": {\n    \"message_id\": \"{{$guid}}\",\n    \"from\": {\n      \"id\": \"{{ADMIN_ID}}\",\n      \"is_bot\": false\n    },\n    \"chat\": {\n      \"id\": \"{{ADMIN_ID}}\",\n      \"chat_type\": \"PRIVATE\"\n    },\n    \"text\": \"Kiểm tra giá K90 12/256\"\n  }\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "06 - Mock update",
+      "request": {
+        "method": "POST",
+        "url": "{{ANT_BASE_URL}}/webhook",
+        "header": [
+          {
+            "key": "X-Bot-Api-Secret-Token",
+            "value": "{{ZALO_WEBHOOK_SECRET}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"event_name\": \"message.text.received\",\n  \"message\": {\n    \"message_id\": \"{{$guid}}\",\n    \"from\": {\n      \"id\": \"{{ADMIN_ID}}\",\n      \"is_bot\": false\n    },\n    \"chat\": {\n      \"id\": \"{{ADMIN_ID}}\",\n      \"chat_type\": \"PRIVATE\"\n    },\n    \"text\": \"K90 12/256 còn 8tr790k giúp anh\"\n  }\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "07 - Missing data",
+      "request": {
+        "method": "POST",
+        "url": "{{ANT_BASE_URL}}/webhook",
+        "header": [
+          {
+            "key": "X-Bot-Api-Secret-Token",
+            "value": "{{ZALO_WEBHOOK_SECRET}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"event_name\": \"message.text.received\",\n  \"message\": {\n    \"message_id\": \"{{$guid}}\",\n    \"from\": {\n      \"id\": \"{{ADMIN_ID}}\",\n      \"is_bot\": false\n    },\n    \"chat\": {\n      \"id\": \"{{ADMIN_ID}}\",\n      \"chat_type\": \"PRIVATE\"\n    },\n    \"text\": \"Giảm giá K90 giúp anh\"\n  }\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "08 - Group mention",
+      "request": {
+        "method": "POST",
+        "url": "{{ANT_BASE_URL}}/webhook",
+        "header": [
+          {
+            "key": "X-Bot-Api-Secret-Token",
+            "value": "{{ZALO_WEBHOOK_SECRET}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"event_name\": \"message.text.received\",\n  \"message\": {\n    \"message_id\": \"{{$guid}}\",\n    \"from\": {\n      \"id\": \"{{ADMIN_ID}}\",\n      \"is_bot\": false\n    },\n    \"chat\": {\n      \"id\": \"{{GROUP_ID}}\",\n      \"chat_type\": \"GROUP\"\n    },\n    \"text\": \"@{{BOT_NAME}} Em chào anh\"\n  }\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "09 - Reset",
+      "request": {
+        "method": "POST",
+        "url": "{{ANT_BASE_URL}}/webhook",
+        "header": [
+          {
+            "key": "X-Bot-Api-Secret-Token",
+            "value": "{{ZALO_WEBHOOK_SECRET}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"event_name\": \"message.text.received\",\n  \"message\": {\n    \"message_id\": \"{{$guid}}\",\n    \"from\": {\n      \"id\": \"{{ADMIN_ID}}\",\n      \"is_bot\": false\n    },\n    \"chat\": {\n      \"id\": \"{{ADMIN_ID}}\",\n      \"chat_type\": \"PRIVATE\"\n    },\n    \"text\": \"/reset\"\n  }\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "10 - Invalid secret",
+      "request": {
+        "method": "POST",
+        "url": "{{ANT_BASE_URL}}/webhook",
+        "header": [
+          {
+            "key": "X-Bot-Api-Secret-Token",
+            "value": "incorrect"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"event_name\": \"message.text.received\",\n  \"message\": {\n    \"message_id\": \"{{$guid}}\",\n    \"from\": {\n      \"id\": \"{{ADMIN_ID}}\",\n      \"is_bot\": false\n    },\n    \"chat\": {\n      \"id\": \"{{ADMIN_ID}}\",\n      \"chat_type\": \"PRIVATE\"\n    },\n    \"text\": \"Không được xử lý\"\n  }\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      }
+    }
+  ]
+}
