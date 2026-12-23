@@ -55,6 +55,166 @@ class QueueTests(unittest.TestCase):
         self.worker.tick()
         self.worker.tick()
 
+    def release_images(self):
+        with self.store.connect() as c:
+            c.execute("UPDATE ant_ai_jobs SET due_at=now()-interval '1 second' WHERE kind='vision_album'")
+            c.execute("UPDATE ant_ai_image_groups SET due_at=now()-interval '1 second'")
+
+    def assert_single_album(self, album_id):
+        urls = [f"https://photo-stal-36.zdn.vn/{i}.jpg" for i in range(6)]
+        for i, url in enumerate(urls):
+            self.assertTrue(self.store.enqueue_image("A", str(i), "[Ảnh người dùng gửi]", url, album_id))
+        self.assertEqual(len(self.read()), 1)
+        self.worker.tick()
+        self.ai.chat.assert_not_called()
+        self.push.assert_not_called()
+        self.assertFalse(self.store.enqueue_image("A", "0", "duplicate", urls[0], album_id))
+        self.release_images()
+        self.step()
+        self.ai.chat.assert_called_once()
+        self.assertEqual(self.ai.chat.call_args.kwargs["photo_urls"], urls)
+        self.push.assert_called_once()
+        self.assertEqual(self.read()[0]["state"], "done")
+        # Redelivered events remain deduplicated after URLs have been erased.
+        self.assertFalse(self.store.enqueue_image("A", "0", "duplicate", urls[0], album_id))
+        with self.store.connect() as c:
+            self.assertEqual(c.execute("SELECT count(*) AS n FROM ant_ai_calls").fetchone()["n"], 1)
+            self.assertEqual(c.execute("SELECT state FROM ant_ai_image_groups").fetchone()["state"], "closed")
+            self.assertTrue(all(row["photo_url"] == "" for row in c.execute(
+                "SELECT photo_url FROM ant_ai_image_members").fetchall()))
+
+    def test_six_images_without_album_id_produce_one_report(self):
+        self.assert_single_album("")
+
+    def test_six_images_with_album_id_produce_one_report(self):
+        self.assert_single_album("zalo-album")
+
+    def test_concurrent_repeated_image_webhooks_keep_one_group(self):
+        def enqueue(i):
+            return self.store.enqueue_image("A", str(i), "", f"https://photo.zdn.vn/{i}.jpg")
+        with ThreadPoolExecutor(6) as pool:
+            accepted = list(pool.map(enqueue, [0, 1, 2, 3, 4, 5] * 2))
+        self.assertEqual(sum(accepted), 6)
+        self.assertEqual(len(self.read()), 1)
+        self.release_images()
+        self.step()
+        self.ai.chat.assert_called_once()
+        self.assertEqual(len(self.ai.chat.call_args.kwargs["photo_urls"]), 6)
+        self.push.assert_called_once()
+
+    def test_caption_and_restart_preserve_album(self):
+        self.store.enqueue_image("A", "1", "", "https://photo.zdn.vn/1.jpg")
+        self.store.enqueue_image("A", "2", "", "https://photo.zdn.vn/2.jpg")
+        self.assertFalse(self.store.attach_image_context("G", "other chat"))
+        self.assertTrue(self.store.attach_image_context("A", "Nhận diện cả bộ ảnh"))
+        self.store.init()
+        self.worker = Worker(self.store, self.ai, self.push)
+        self.release_images()
+        self.step()
+        self.ai.chat.assert_called_once()
+        self.assertIn("Nhận diện cả bộ ảnh", self.ai.chat.call_args.args[1])
+        self.assertEqual(len(self.ai.chat.call_args.kwargs["photo_urls"]), 2)
+        self.push.assert_called_once()
+        self.assertFalse(self.store.attach_image_context("A", "later chat"))
+
+    def test_new_image_extends_wait_even_after_worker_reads_head(self):
+        self.store.enqueue_image("A", "1", "", "https://photo.zdn.vn/1.jpg", "album")
+        self.release_images()
+        with self.store.worker_connection() as c:
+            stale_row = self.store.head(c)
+            self.assertIsNotNone(stale_row)
+            self.store.enqueue_image("A", "2", "", "https://photo.zdn.vn/2.jpg", "album")
+            self.worker.generate(c, stale_row)
+        self.ai.chat.assert_not_called()
+        self.assertEqual(self.read()[0]["attempts"], 0)
+        with self.store.connect() as c:
+            self.assertEqual(c.execute("SELECT count(*) AS n FROM ant_ai_calls").fetchone()["n"], 0)
+        self.release_images()
+        self.step()
+        self.ai.chat.assert_called_once()
+        self.assertEqual(len(self.ai.chat.call_args.kwargs["photo_urls"]), 2)
+
+    def test_album_retry_preserves_all_images_and_sends_once(self):
+        self.ai.chat.side_effect = [AIError("network", True), Answer("Một báo cáo cho cả album")]
+        self.store.enqueue_image("A", "1", "", "https://photo.zdn.vn/1.jpg")
+        self.store.enqueue_image("A", "2", "", "https://photo.zdn.vn/2.jpg")
+        self.release_images()
+        self.worker.tick()
+        self.push.assert_not_called()
+        with self.store.connect() as c:
+            self.assertEqual(c.execute("SELECT state FROM ant_ai_image_groups").fetchone()["state"], "processing")
+            self.assertTrue(all(row["photo_url"] for row in c.execute(
+                "SELECT photo_url FROM ant_ai_image_members").fetchall()))
+        self.release_images()
+        self.step()
+        self.assertEqual(self.ai.chat.call_count, 2)
+        for call in self.ai.chat.call_args_list:
+            self.assertEqual(len(call.kwargs["photo_urls"]), 2)
+        self.push.assert_called_once_with("A", "Một báo cáo cho cả album")
+
+    def test_album_failure_closes_group_and_clears_urls(self):
+        self.ai.chat.side_effect = AIError("image_download")
+        self.store.enqueue_image("A", "1", "", "https://photo.zdn.vn/1.jpg")
+        self.release_images()
+        self.step()
+        self.push.assert_called_once()
+        with self.store.connect() as c:
+            self.assertEqual(c.execute("SELECT state FROM ant_ai_image_groups").fetchone()["state"], "closed")
+            self.assertEqual(c.execute("SELECT photo_url FROM ant_ai_image_members").fetchone()["photo_url"], "")
+
+    def test_album_groups_are_scoped_to_chat(self):
+        self.store.enqueue_image("A", "1", "", "https://photo.zdn.vn/1.jpg", "same-album")
+        self.store.enqueue_image("G", "2", "", "https://photo.zdn.vn/2.jpg", "same-album")
+        self.assertEqual(len(self.read()), 2)
+        self.release_images()
+        self.step()
+        self.step()
+        self.assertEqual(self.ai.chat.call_count, 2)
+        self.assertEqual([call.kwargs["photo_urls"] for call in self.ai.chat.call_args_list],
+                         [["https://photo.zdn.vn/1.jpg"], ["https://photo.zdn.vn/2.jpg"]])
+
+    def test_webhook_groups_images_without_album_id(self):
+        import main
+        with (patch.object(Settings, "load", return_value=self.cfg),
+              patch.object(main, "Store", return_value=self.store),
+              patch.object(main, "OpenRouter", return_value=self.ai),
+              patch.object(main, "send_zalo_message", self.push),
+              patch.object(Worker, "run", lambda w: w.stop.wait(20)),
+              TestClient(main.app) as client):
+            for i in range(6):
+                data = event(mid=str(i))
+                data["event_name"] = "message.image.received"
+                data["message"].pop("text")
+                data["message"]["photo_url"] = f"https://photo.zdn.vn/{i}.jpg"
+                for _ in range(2):
+                    response = client.post("/webhook", headers={"X-Bot-Api-Secret-Token": "secret"}, json=data)
+                    self.assertEqual(response.status_code, 200)
+            self.assertEqual(len(self.read()), 1)
+            self.ai.chat.assert_not_called()
+            self.release_images()
+            main.app.state.worker.tick()
+            main.app.state.worker.tick()
+            self.ai.chat.assert_called_once()
+            self.assertEqual(len(self.ai.chat.call_args.kwargs["photo_urls"]), 6)
+            self.push.assert_called_once()
+
+    def test_reset_is_not_consumed_as_image_caption(self):
+        import main
+        self.store.enqueue_image("A", "photo", "", "https://photo.zdn.vn/1.jpg")
+        with (patch.object(Settings, "load", return_value=self.cfg),
+              patch.object(main, "Store", return_value=self.store),
+              patch.object(main, "OpenRouter", return_value=self.ai),
+              patch.object(main, "send_zalo_message", self.push),
+              patch.object(Worker, "run", lambda w: w.stop.wait(20)),
+              TestClient(main.app) as client):
+            response = client.post("/webhook", headers={"X-Bot-Api-Secret-Token": "secret"},
+                                   json=event(mid="reset", text="/reset"))
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual([row["kind"] for row in self.read()], ["vision_album", "reset"])
+            with self.store.connect() as c:
+                self.assertNotIn("/reset", c.execute(
+                    "SELECT context_text FROM ant_ai_image_groups").fetchone()["context_text"])
+
     def test_multiturn_restart_and_group_scope(self):
         self.store.enqueue("A","1","nhớ ANT-72948")
         self.step()

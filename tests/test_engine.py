@@ -101,6 +101,7 @@ class EngineTests(unittest.TestCase):
         with patch("services.openrouter_client.download_image",side_effect=["data:image/jpeg;base64,one", "data:image/jpeg;base64,two"]):
             answer=client.chat([],"Nhận diện album",photo_urls=["https://res.cloudinary.com/1.jpg","https://res.cloudinary.com/2.jpg"])
         self.assertIn("X100s",answer.text)
+        self.assertEqual(answer.text.count("Phân tích bộ ảnh"),1)
         self.assertEqual(len(calls),1)
         content=calls[0]["messages"][-1]["content"]
         self.assertEqual([item["image_url"]["url"] for item in content[1:]],
@@ -113,8 +114,9 @@ class EngineTests(unittest.TestCase):
         client,calls=create(c,[response({"content":json.dumps(result)}),response({"content":json.dumps(result)})])
         urls=[f"https://res.cloudinary.com/{i}.jpg" for i in range(3)]
         with patch("services.openrouter_client.download_image",side_effect=[f"data:{i}" for i in range(3)]):
-            client.chat([],"album",photo_urls=urls)
+            answer=client.chat([],"album",photo_urls=urls)
         self.assertEqual(len(calls),2)
+        self.assertEqual(answer.text.count("Phân tích bộ ảnh"),1)
         self.assertEqual(len(calls[0]["messages"][-1]["content"]),3)
         self.assertEqual(len(calls[1]["messages"][-1]["content"]),2)
 

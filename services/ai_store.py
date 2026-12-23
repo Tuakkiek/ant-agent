@@ -91,6 +91,7 @@ class Store:
 
     def enqueue_image(self, chat, message, body, photo_url, album_id=None):
         """Persist one image into a rolling, chat-scoped group. The group job is delayed."""
+        album_id = album_id or None
         with self.connect() as c:
             c.execute("INSERT INTO ant_ai_limits(admin_id) VALUES(%s) ON CONFLICT DO NOTHING", (self.cfg.admin,))
             c.execute("SELECT admin_id FROM ant_ai_limits WHERE admin_id=%s FOR UPDATE", (self.cfg.admin,))
@@ -110,7 +111,7 @@ class Store:
             if group:
                 group_id = group["id"]
                 c.execute("""UPDATE ant_ai_image_groups SET due_at=now()+(%s*interval '1 second'),
-                    context_text=CASE WHEN %s<>'' THEN concat_ws(E'\\n',context_text,%s) ELSE context_text END
+                    context_text=CASE WHEN %s<>'' THEN concat_ws(E'\\n',context_text,%s::text) ELSE context_text END
                     WHERE id=%s""", (now_wait,body,body,group_id))
             else:
                 pending = c.execute("""SELECT count(*) AS n FROM ant_ai_jobs WHERE admin_id=%s
@@ -134,25 +135,32 @@ class Store:
         if not body:
             return False
         with self.connect() as c:
+            c.execute("SELECT admin_id FROM ant_ai_limits WHERE admin_id=%s FOR UPDATE", (self.cfg.admin,))
             group = c.execute("""SELECT id FROM ant_ai_image_groups WHERE admin_id=%s AND chat_id=%s
                 AND state='open' AND due_at>=now() ORDER BY id DESC LIMIT 1 FOR UPDATE""", (self.cfg.admin,chat)).fetchone()
             if not group:
                 return False
-            c.execute("""UPDATE ant_ai_image_groups SET context_text=concat_ws(E'\\n',context_text,%s)
+            c.execute("""UPDATE ant_ai_image_groups SET context_text=concat_ws(E'\\n',context_text,%s::text)
                 WHERE id=%s""", (body,group["id"]))
-            c.execute("UPDATE ant_ai_jobs SET input_text=concat_ws(E'\\n',input_text,%s) WHERE image_group_id=%s",
+            c.execute("UPDATE ant_ai_jobs SET input_text=concat_ws(E'\\n',input_text,%s::text) WHERE image_group_id=%s",
                       (body,group["id"]))
             return True
 
     def image_group(self,c,row):
-        group = c.execute("SELECT * FROM ant_ai_image_groups WHERE id=%s AND state='open' FOR UPDATE", (row["image_group_id"],)).fetchone()
+        group = c.execute("""SELECT * FROM ant_ai_image_groups WHERE id=%s AND admin_id=%s
+                             AND chat_id=%s AND state IN ('open','processing')""",
+                          (row["image_group_id"],self.cfg.admin,row["chat_id"])).fetchone()
         if not group:
             return None
         members = c.execute("SELECT message_id,photo_url FROM ant_ai_image_members WHERE group_id=%s ORDER BY id", (group["id"],)).fetchall()
         return group, members
 
     def close_image_group(self,c,row):
-        c.execute("UPDATE ant_ai_image_groups SET state='closed' WHERE id=%s", (row["image_group_id"],))
+        if not row.get("image_group_id"):
+            return
+        c.execute("UPDATE ant_ai_image_groups SET state='closed',context_text='' WHERE id=%s", (row["image_group_id"],))
+        # Keep message IDs for webhook deduplication, but discard signed image URLs.
+        c.execute("UPDATE ant_ai_image_members SET photo_url='' WHERE group_id=%s", (row["image_group_id"],))
 
     def enqueue(self, chat, message, body, photo_url=None):
         with self.connect() as c:
@@ -228,15 +236,20 @@ class Store:
     def start_call(self,c,row):
         # Every attempt consumes one permit before any request leaves the process.
         with c.transaction():
+            # Serialize the claim with image admission and caption attachment.
+            # A new image may have extended due_at after head() read the job.
+            c.execute("SELECT admin_id FROM ant_ai_limits WHERE admin_id=%s FOR UPDATE", (self.cfg.admin,))
             used = c.execute("""SELECT count(*) AS n FROM ant_ai_calls
                               WHERE admin_id=%s AND created_at>=now()-interval '24 hours'""",
                              (self.cfg.admin,)).fetchone()["n"]
             if row["attempts"]>=self.cfg.attempts or used>=self.cfg.daily_calls:
                 return None
             booked = c.execute("""UPDATE ant_ai_jobs SET attempts=attempts+1,state='running'
-                              WHERE id=%s AND state='queued' RETURNING attempts""",(row["id"],)).fetchone()
+                              WHERE id=%s AND state='queued' AND due_at<=now() RETURNING attempts""",(row["id"],)).fetchone()
             if not booked:
-                raise RuntimeError("job claim conflict")
+                return 0
+            if row.get("image_group_id"):
+                c.execute("UPDATE ant_ai_image_groups SET state='processing' WHERE id=%s", (row["image_group_id"],))
             c.execute("INSERT INTO ant_ai_calls(admin_id,job_id) VALUES(%s,%s)",(self.cfg.admin,row["id"]))
             return booked["attempts"]
 
@@ -268,13 +281,15 @@ class Store:
                       ("ANT đã xóa ngữ cảnh chat này. Anh có thể bắt đầu câu chuyện mới.",row["id"]))
 
     def save_answer(self,c,row,answer,kind="chat",error=None):
-        result = c.execute("""UPDATE ant_ai_jobs SET state='ready',answer=%s,kind=%s,error_code=%s,photo_url=NULL,
-                  request_id=%s,model=%s,prompt_tokens=%s,completion_tokens=%s,cost=%s,due_at=now()
-                  WHERE id=%s AND state IN ('running','queued') RETURNING id""",
-                 (answer.text,kind,error,answer.request_id,answer.model,answer.prompt_tokens,
-                  answer.completion_tokens,answer.cost,row["id"])).fetchone()
-        if not result:
-            raise RuntimeError("save conflict")
+        with c.transaction():
+            result = c.execute("""UPDATE ant_ai_jobs SET state='ready',answer=%s,kind=%s,error_code=%s,photo_url=NULL,
+                      request_id=%s,model=%s,prompt_tokens=%s,completion_tokens=%s,cost=%s,due_at=now()
+                      WHERE id=%s AND state IN ('running','queued') RETURNING id""",
+                     (answer.text,kind,error,answer.request_id,answer.model,answer.prompt_tokens,
+                      answer.completion_tokens,answer.cost,row["id"])).fetchone()
+            if not result:
+                raise RuntimeError("save conflict")
+            self.close_image_group(c,row)
 
     def retry(self,c,row,delay,error):
         c.execute("""UPDATE ant_ai_jobs SET state='queued',due_at=now()+%s*interval '1 second',error_code=%s

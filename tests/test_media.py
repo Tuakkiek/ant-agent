@@ -92,7 +92,8 @@ class ImageHostTests(unittest.TestCase):
             "message_id": "1", "from": {"id": "A"},
             "chat": {"id": "A", "chat_type": "PRIVATE"}, "photo_url": PHOTO_URL}}
         with patch.object(main, "LOG") as log:
-            self.assertEqual(main.extract(settings(), data)[-1], PHOTO_URL)
+            self.assertEqual(main.extract(settings(), data)[3], PHOTO_URL)
+            self.assertIsNone(main.extract(settings(), data)[4])
             log.info.assert_not_called()
             data["message"]["photo_url"] = "https://zdn.vn.example.com/image?token=private"
             # Untrusted URLs retain the existing worker error/notification path.

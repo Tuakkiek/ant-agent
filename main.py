@@ -103,7 +103,7 @@ def extract(cfg,data):
         return None
     album = msg.get("album")
     album_id = read_id(msg.get("album_id") or msg.get("media_group_id") or
-                       (album.get("id") if isinstance(album,dict) else None))
+                       (album.get("id") if isinstance(album,dict) else None)) or None
     if is_image:
         url=msg.get("photo_url")
         try:
@@ -113,8 +113,7 @@ def extract(cfg,data):
         if not is_allowed_image_host(host, cfg.image_hosts):
             # Only host, never signed photo URL, token, message or image bytes.
             LOG.info("ANT image webhook host=%s (not allowlisted)",host)
-        event=(cid,mid,("[Ảnh người dùng gửi] "+text).strip(),url)
-        return event+(album_id,) if album_id else event
+        return cid,mid,("[Ảnh người dùng gửi] "+text).strip(),url,album_id
     return (cid,mid,text) if text else None
 
 
@@ -138,9 +137,10 @@ async def webhook(request: Request):
     if not event:
         return {"ok":True}
     try:
-        if len(event)==5:
+        if data.get("event_name") == "message.image.received":
             accepted=await asyncio.to_thread(request.app.state.store.enqueue_image,*event)
-        elif await asyncio.to_thread(request.app.state.store.attach_image_context,event[0],event[2]):
+        elif event[2].casefold() != "/reset" and await asyncio.to_thread(
+                request.app.state.store.attach_image_context,event[0],event[2]):
             accepted=True
         else:
             accepted=await asyncio.to_thread(request.app.state.store.enqueue,*event)

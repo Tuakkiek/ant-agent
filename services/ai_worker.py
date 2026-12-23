@@ -65,6 +65,9 @@ class Worker:
             self.notice(c,row,"oversize","Tin nhắn quá dài hoặc chứa ký tự không hỗ trợ. Anh chia nhỏ thành các phần dưới 6.000 ký tự.")
             return
         count = self.store.start_call(c,row)
+        if count == 0:
+            # The image debounce window moved after head() read this job.
+            return
         if count is None:
             self.notice(c,row,"attempts" if row["attempts"]>=self.cfg.attempts else "budget")
             return
@@ -95,8 +98,6 @@ class Worker:
             else:
                 self.notice(c,row,exc.code)
             return
-        if row.get("kind") == "vision_album" and row.get("image_group_id"):
-            self.store.close_image_group(c,row)
         self.store.save_answer(c,row,result)
         LOG.info("ANT OpenRouter job=%s generated",row["id"])
 

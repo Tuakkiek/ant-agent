@@ -249,7 +249,8 @@ class OpenRouter:
             def value(k):return str(result[k]) if result[k] is not None else "Chưa xác định"
             uncertain=(result["requires_verification"] or not result["model"] or not result["color"]
                        or len(result["possible_models"])>1)
-            reply=("Phân tích ảnh (đề xuất, chưa đối chiếu danh mục):\n"
+            heading = "Phân tích bộ ảnh" if len(vision_urls)>1 else "Phân tích ảnh"
+            reply=(f"{heading} (đề xuất, chưa đối chiếu danh mục):\n"
                    f"Hãng: {value('brand')}\nModel: {value('model')}\nMàu: {value('color')}\n"
                    f"RAM: {value('ram_gb')}\nROM: {value('storage_gb')}\n"
                    "Bằng chứng do AI nhận diện: "+"; ".join(result["evidence"]))

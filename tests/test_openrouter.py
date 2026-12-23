@@ -85,7 +85,7 @@ class Tests(unittest.TestCase):
         d["message"]["photo_url"]="https://res.cloudinary.com/demo/image.jpg"
         d["message"]["caption"]="K70E 12/256"
         self.assertEqual(extract(cfg,d),("A","1","[Ảnh người dùng gửi] K70E 12/256",
-                                          "https://res.cloudinary.com/demo/image.jpg"))
+                                          "https://res.cloudinary.com/demo/image.jpg",None))
         d["message"]["album_id"]="album-1"
         self.assertEqual(extract(cfg,d)[-1],"album-1")
         d["message"].pop("album_id")
