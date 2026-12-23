@@ -63,7 +63,7 @@ ANT_WEB_SEARCH_ENABLED=true
 ANT_SEARCH_MAX_RESULTS=5
 ANT_SEARCH_MAX_TOTAL_RESULTS=10
 ANT_VISION_ENABLED=true
-ANT_ALLOWED_IMAGE_HOSTS=res.cloudinary.com
+ANT_ALLOWED_IMAGE_HOSTS=res.cloudinary.com,*.zdn.vn
 ANT_CATALOG_MODE=mock
 ANT_WEBSITE_WRITE_ENABLED=false
 ANT_PRICE_SYNC_APPLY_ENABLED=false
@@ -80,7 +80,7 @@ Chọn build/deploy theo Git branch đã kiểm tra, port 8000 theo Dockerfile, 
 
 **Web Search**: "Tra cứu thông số Redmi K100 Pro Max bản Trung Quốc mới nhất, ghi rõ nguồn". Kiểm tra log job, model, cost, searches. Nếu không tìm thấy nguồn thật hoặc response length, ANT báo chưa đủ dữ liệu, không tạo sản phẩm.
 
-**Vision**: gửi ảnh trực tiếp trong chat riêng. Caption ví dụ "K70E 12/256". Nếu ANT báo host chưa được phép, xem log `ANT image webhook host=...` sau khi gửi từ Zalo thật; xác minh hostname chính xác là CDN Zalo tin cậy, thêm hostname vào ANT_ALLOWED_IMAGE_HOSTS bằng dấu phẩy, không wildcard, không domain tự quản không đáng tin. Rollout rồi gửi lại ảnh. Không dán URL ảnh có token lên chat/log. Nếu URL hết hạn/redirect, báo lỗi, chưa tải; cần xác minh CDN phù hợp trước khi mở rộng.
+**Vision**: gửi ảnh trực tiếp trong chat riêng. Caption ví dụ "K70E 12/256". Đặt `ANT_ALLOWED_IMAGE_HOSTS=res.cloudinary.com,*.zdn.vn` để tự nhận các tên miền con CDN Zalo như `photo-stal-36.zdn.vn`, không cần thêm từng hostname. Wildcard chỉ khớp tên miền con hợp lệ, không khớp `zdn.vn`, `fakezdn.vn` hay `zdn.vn.example.com`; muốn cho phép tên miền gốc phải thêm chính xác tên miền đó. Nếu ANT báo host chưa được phép, xem log `ANT image webhook host=...` và xác minh CDN tin cậy trước khi mở rộng allowlist. Rollout rồi gửi lại ảnh. Không dán URL ảnh có token lên chat/log. HTTPS, public DNS, giới hạn dung lượng/định dạng và chặn redirect vẫn được áp dụng; URL hết hạn/redirect sẽ báo lỗi tải ảnh.
 
 **Function Calling mock**: khi ANT_CATALOG_MODE=mock: "K90 12/256 giá bao nhiêu?" fixture giá 8.990.000đ; "K90 12/256 còn 8tr790k" giả lập giá mới 8.790.000đ; "giảm giá K90" hỏi bổ sung. Mọi kết quả mock phải được dán nhãn, không làm thay đổi MongoDB. Lệnh thứ nhất sau lệnh giả lập vẫn trả 8.990.000đ vì fixture cố định.
 
@@ -105,9 +105,9 @@ ant_ai_usage có metadata response thành công hoặc response HTTP 200 bị c�
 
 ## 6. Test và giới hạn
 
-Tests mock gồm chọn model, round trip tool result, reasoning_details, invalid args, disabled catalog, search escalation, nguồn thật từ annotations, Vision escalation, budget, ảnh URL và ACL. tests/test_queue.py dùng PostgreSQL test riêng cho migration, dedup, history, retries và recovery.
+Tests mock gồm chọn model, round trip tool result, reasoning_details, invalid args, disabled catalog, search escalation, nguồn thật từ annotations, Vision escalation, budget, ảnh URL và ACL. tests/test_media.py kiểm tra cấu hình wildcard khi khởi động, dùng chung allowlist ở webhook/download, chặn hostname giả mạo, HTTPS/public DNS/redirect/dung lượng/định dạng/pixels và tải ảnh Zalo vào Vision. tests/test_queue.py dùng PostgreSQL test riêng cho migration, dedup, history, retries và recovery.
 
-Kiểm thử đóng gói: 14 test unit/mock pass; 13 test PostgreSQL chưa chạy được do môi trường chặn socket local, cần chạy với DB staging. Chưa test bằng API key, Zalo token, PostgreSQL Northflank thật của anh. Chưa có hợp đồng API quản trị website đã xác nhận; chỉ mock. Chưa nhóm album nhiều ảnh và caption đến sau, cache specs, tự động đọc hai nhóm hay đồng bộ giá/ảnh. Các nghiệp vụ đó triển khai tiếp dùng Website API (và chính sách nguồn Zalo) sau khi test hiện tại thành công. Không tự cho AI quyền ghi MongoDB trực tiếp.
+Kiểm thử cập nhật wildcard: 44 test pass, gồm 31 test unit/mock và 13 test tích hợp chạy với PostgreSQL tạm riêng trên máy, không có test bị bỏ qua. Chưa test bằng API key, Zalo token, PostgreSQL Northflank thật của anh. Chưa có hợp đồng API quản trị website đã xác nhận; chỉ mock. Chưa nhóm album nhiều ảnh và caption đến sau, cache specs, tự động đọc hai nhóm hay đồng bộ giá/ảnh. Các nghiệp vụ đó triển khai tiếp dùng Website API (và chính sách nguồn Zalo) sau khi test hiện tại thành công. Không tự cho AI quyền ghi MongoDB trực tiếp.
 
 Tài liệu:
 - https://openrouter.ai/blog/tutorials/tool-calling/

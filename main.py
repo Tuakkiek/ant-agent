@@ -15,6 +15,7 @@ from services.openrouter_client import OpenRouter
 from services.ai_worker import Worker
 from services.zalo_service import send_zalo_message
 from services.media import image_host, MediaError
+from services.image_hosts import is_allowed_image_host
 
 load_dotenv()
 LOG = logging.getLogger("uvicorn.error")
@@ -106,7 +107,7 @@ def extract(cfg,data):
             host=image_host(url)
         except MediaError:
             return None
-        if host not in cfg.image_hosts:
+        if not is_allowed_image_host(host, cfg.image_hosts):
             # Only host, never signed photo URL, token, message or image bytes.
             LOG.info("ANT image webhook host=%s (not allowlisted)",host)
         return cid,mid,("[Ảnh người dùng gửi] "+text).strip(),url

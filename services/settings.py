@@ -1,6 +1,8 @@
 from dataclasses import dataclass, field
 import os
 
+from .image_hosts import parse_image_hosts
+
 
 def required(name):
     value = os.getenv(name, "").strip()
@@ -79,10 +81,7 @@ class Settings:
         mode = os.getenv("ANT_CATALOG_MODE", "disabled").strip()
         if mode not in ("disabled", "mock"):
             raise ValueError("Invalid ANT_CATALOG_MODE")
-        hosts = tuple(h.strip().lower() for h in os.getenv("ANT_ALLOWED_IMAGE_HOSTS", "").split(",") if h.strip())
-        import re
-        if any(not re.fullmatch(r"[a-z0-9]+(?:[.-][a-z0-9]+)+", h) for h in hosts):
-            raise ValueError("Invalid image host allowlist")
+        hosts = parse_image_hosts(os.getenv("ANT_ALLOWED_IMAGE_HOSTS", ""))
         results = number("ANT_SEARCH_MAX_RESULTS", 5, 1, 10)
         total = number("ANT_SEARCH_MAX_TOTAL_RESULTS", 10, results, 10)
         return cls(admin, group, bot, required("ZALO_WEBHOOK_SECRET"), database,

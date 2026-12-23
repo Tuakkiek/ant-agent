@@ -8,6 +8,8 @@ from urllib.parse import urlsplit
 import requests
 from PIL import Image, ImageOps, UnidentifiedImageError
 
+from .image_hosts import is_allowed_image_host
+
 
 class MediaError(Exception):
     pass
@@ -27,7 +29,7 @@ def image_host(url):
 
 def download_image(url, cfg, session=None):
     host = image_host(url)
-    if host not in cfg.image_hosts:
+    if not is_allowed_image_host(host, cfg.image_hosts):
         raise MediaError("image_host")
     # Only explicitly approved, trusted CDN DNS names, never URLs chosen by LLM.
     # Public DNS preflight; trusted CDN is required because DNS can change.
