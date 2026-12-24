@@ -39,6 +39,7 @@ class QueueTests(unittest.TestCase):
         self.store=TempStore(self.cfg,self.schema)
         self.store.init()
         self.ai=Mock()
+        self.ai.status.return_value={"primary":{"provider":"gwai"},"fallback":{"provider":"openrouter"}}
         self.ai.chat.side_effect=lambda history,text,**kwargs:Answer("Đáp "+text,"gen",self.cfg.model,20,10,0.001)
         self.push=Mock(return_value={"ok":True})
         self.worker=Worker(self.store,self.ai,self.push)
@@ -177,7 +178,7 @@ class QueueTests(unittest.TestCase):
         import main
         with (patch.object(Settings, "load", return_value=self.cfg),
               patch.object(main, "Store", return_value=self.store),
-              patch.object(main, "OpenRouter", return_value=self.ai),
+              patch.object(main, "ProviderRouter", return_value=self.ai),
               patch.object(main, "send_zalo_message", self.push),
               patch.object(Worker, "run", lambda w: w.stop.wait(20)),
               TestClient(main.app) as client):
@@ -203,7 +204,7 @@ class QueueTests(unittest.TestCase):
         self.store.enqueue_image("A", "photo", "", "https://photo.zdn.vn/1.jpg")
         with (patch.object(Settings, "load", return_value=self.cfg),
               patch.object(main, "Store", return_value=self.store),
-              patch.object(main, "OpenRouter", return_value=self.ai),
+              patch.object(main, "ProviderRouter", return_value=self.ai),
               patch.object(main, "send_zalo_message", self.push),
               patch.object(Worker, "run", lambda w: w.stop.wait(20)),
               TestClient(main.app) as client):
@@ -357,13 +358,14 @@ class QueueTests(unittest.TestCase):
         import main
         with (patch.object(Settings,"load",return_value=self.cfg),
               patch.object(main,"Store",return_value=self.store),
-              patch.object(main,"OpenRouter",return_value=self.ai),
+              patch.object(main,"ProviderRouter",return_value=self.ai),
               patch.object(main,"send_zalo_message",self.push),
               patch.object(Worker,"run",lambda w:w.stop.wait(20)),
               TestClient(main.app) as client):
             def post(data,secret="secret"):
                 return client.post("/webhook",headers={"X-Bot-Api-Secret-Token":secret},json=data)
-            self.assertEqual(client.get("/ready").json()["ai_provider"],"openrouter")
+            self.ai.status.return_value={"primary":{"provider":"gwai"},"fallback":{"provider":"openrouter"}}
+            self.assertEqual(client.get("/ready").json()["ai_provider"],"gwai")
             self.assertEqual(post(event(),"bad").status_code,403)
             post(event(sender="wrong"))
             post(event(chat="G",type_="GROUP"))
@@ -389,3 +391,52 @@ class QueueTests(unittest.TestCase):
             self.assertEqual(c.execute("SELECT count(*) AS n FROM ant_ai_calls").fetchone()["n"],2)
             self.assertEqual(c.execute("SELECT web_search_requests FROM ant_ai_usage").fetchone()["web_search_requests"],1)
         self.assertIsNone(self.read()[0]["photo_url"])
+
+    def test_provider_migration_preserves_legacy_rows_and_unrelated_tables(self):
+        self.store.enqueue("A", "legacy-provider", "keep this input")
+        with self.store.connect() as c:
+            c.execute("CREATE TABLE untouched_inventory (name text)")
+            c.execute("INSERT INTO untouched_inventory VALUES ('existing device')")
+            c.execute("""INSERT INTO ant_ai_usage(job_id,admin_id,model,cost)
+                         VALUES (1,'A','legacy-model',0.125)""")
+            for table in ("ant_ai_jobs", "ant_ai_usage"):
+                c.execute(f"ALTER TABLE {table} DROP COLUMN provider, DROP COLUMN cost_unit")
+            c.execute("""ALTER TABLE ant_ai_usage DROP COLUMN status, DROP COLUMN error_code,
+                         DROP COLUMN fallback_reason, DROP COLUMN purpose""")
+        self.store.init()
+        self.store.init()  # Repeated startup is safe.
+        with self.store.connect() as c:
+            row = c.execute("SELECT * FROM ant_ai_usage").fetchone()
+            self.assertEqual((row["provider"], row["cost_unit"], row["status"]), ("openrouter", "USD", "success"))
+            self.assertEqual(float(row["cost"]), .125)
+            self.assertEqual(c.execute("SELECT name FROM untouched_inventory").fetchone()["name"], "existing device")
+        self.assertEqual(self.read()[0]["input_text"], "keep this input")
+
+    def test_router_persists_fallback_and_separate_currency_usage(self):
+        import requests
+        from test_ai_router import create, gateway
+        from test_engine import response
+        from services.ai_tools import catalog_preview
+        config = replace(self.cfg, gwai_api_key="gateway-test-key", search_enabled=False, catalog_mode="mock")
+        block = {"type": "tool_use", "id": "price-1", "name": "get_product_price",
+                 "input": {"model": "Redmi K90", "ram_gb": 12, "storage_gb": 256}}
+        router, _, _, _ = create([gateway(blocks=[block], stop="tool_use"), requests.Timeout()],
+                                  [response({"content": "giá mock"})], config=config)
+        self.store.cfg = config
+        self.worker = Worker(self.store, router, self.push)
+        self.store.enqueue("A", "dual-provider", "giá K90")
+        with patch("services.openrouter_client.catalog_preview", wraps=catalog_preview) as catalog:
+            self.step()
+        catalog.assert_called_once()
+        self.push.assert_called_once()
+        with self.store.connect() as c:
+            rows = c.execute("SELECT * FROM ant_ai_usage ORDER BY id").fetchall()
+            self.assertEqual([r["provider"] for r in rows], ["gwai", "gwai", "openrouter"])
+            self.assertEqual([r["cost_unit"] for r in rows], ["GWAI_CREDIT", "GWAI_UNKNOWN", "USD"])
+            self.assertEqual(rows[-1]["fallback_reason"], "timeout")
+            self.assertEqual(rows[1]["status"], "error")
+            self.assertEqual(c.execute("SELECT count(*) AS n FROM ant_ai_calls").fetchone()["n"], 3)
+        row = self.read()[0]
+        self.assertEqual((row["state"], row["provider"]), ("done", "openrouter"))
+        self.assertIsNone(row["cost"])
+        router.close()

@@ -50,7 +50,7 @@ class Worker:
         self.stop, self.wake = Event(), Event()
         self.last_heartbeat = time.monotonic()
         self.next_clean = 0
-        self.thread = Thread(target=self.run, name="ant-openrouter", daemon=True)
+        self.thread = Thread(target=self.run, name="ant-ai", daemon=True)
 
     def notice(self,c,row,code,text=None):
         self.store.save_answer(c,row,Answer(text or ERRORS.get(code,
@@ -88,18 +88,21 @@ class Worker:
             def observe(meta):
                 self.last_heartbeat=time.monotonic()
                 self.store.record_usage(c,row,meta)
-                LOG.info("ANT AI job=%s model=%s cost=%s searches=%s",row["id"],meta["model"],meta["cost"],meta["web_search_requests"])
+                LOG.info("ANT AI job=%s provider=%s model=%s input_tokens=%s output_tokens=%s cost=%s unit=%s status=%s error=%s fallback=%s purpose=%s searches=%s",
+                         row["id"],meta.get("provider"),meta["model"],meta["prompt_tokens"],meta["completion_tokens"],
+                         meta["cost"],meta.get("cost_unit"),meta.get("status"),meta.get("error_code"),
+                         meta.get("fallback_reason"),meta.get("purpose", "completion"),meta["web_search_requests"])
             result = self.client.chat(history,row["input_text"],photo_url=row.get("photo_url"),
                                       photo_urls=image_urls, reserve=reserve,observe=observe)
         except AIError as exc:
-            LOG.warning("ANT OpenRouter job=%s code=%s attempt=%s",row["id"],exc.code,count)
+            LOG.warning("ANT AI job=%s code=%s attempt=%s",row["id"],exc.code,count)
             if exc.retry and count<self.cfg.attempts and exc.delay<=120:
                 self.store.retry(c,row,max(2**count,exc.delay),exc.code)
             else:
                 self.notice(c,row,exc.code)
             return
         self.store.save_answer(c,row,result)
-        LOG.info("ANT OpenRouter job=%s generated",row["id"])
+        LOG.info("ANT AI job=%s generated",row["id"])
 
     def deliver(self,c,row):
         if not self.store.start_delivery(c,row):
@@ -138,7 +141,7 @@ class Worker:
         self.last_heartbeat=time.monotonic()
 
     def run(self):
-        LOG.info("ANT OpenRouter worker started")
+        LOG.info("ANT AI worker started (GWAI primary, OpenRouter fallback)")
         try:
             while not self.stop.is_set():
                 try:

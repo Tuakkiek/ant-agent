@@ -49,11 +49,20 @@ class Settings:
     search_total: int = 10
     vision_max_images: int = 20
     vision_group_wait: int = 5
+    gwai_api_key: str = field(default="", repr=False)
+    gwai_base_url: str = "https://1gw.gwai.cloud"
+    gwai_model: str = "gemini-4-hydrogen"
+    gwai_advanced_model: str = "gemini-4-carbon"
+    gwai_timeout: int = 90
+    gwai_failure_threshold: int = 3
 
     @classmethod
     def load(cls):
-        if os.getenv("ANT_AI_PROVIDER", "openrouter").strip().lower() != "openrouter":
-            raise ValueError("ANT_AI_PROVIDER must be openrouter")
+        # Accept the legacy setting during upgrades; GWAI is always preferred.
+        if os.getenv("ANT_AI_PROVIDER", "gwai").strip().lower() not in ("gwai", "openrouter"):
+            raise ValueError("ANT_AI_PROVIDER must be gwai")
+        if os.getenv("GWAI_BASE_URL", "https://1gw.gwai.cloud").rstrip("/") != "https://1gw.gwai.cloud":
+            raise ValueError("GWAI_BASE_URL must be the configured gateway")
         if os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1").rstrip("/") != "https://openrouter.ai/api/v1":
             raise ValueError("OPENROUTER_BASE_URL must be official")
         for flag in ("ANT_WEBSITE_WRITE_ENABLED", "ANT_PRICE_SYNC_APPLY_ENABLED",
@@ -102,4 +111,9 @@ class Settings:
                    boolean("ANT_WEB_SEARCH_ENABLED", "true"), boolean("ANT_VISION_ENABLED", "true"),
                    hosts, number("ANT_IMAGE_MAX_MB", 6, 1, 10), mode, results, total,
                    number("ANT_VISION_MAX_IMAGES", 20, 1, 50),
-                   number("ANT_VISION_GROUP_WAIT_SECONDS", 5, 1, 30))
+                   number("ANT_VISION_GROUP_WAIT_SECONDS", 5, 1, 30),
+                   os.getenv("GWAI_API_KEY", "").strip(), "https://1gw.gwai.cloud",
+                   os.getenv("GWAI_MODEL", "gemini-4-hydrogen").strip() or "gemini-4-hydrogen",
+                   os.getenv("GWAI_ADVANCED_MODEL", "gemini-4-carbon").strip() or "gemini-4-carbon",
+                   number("GWAI_TIMEOUT_SECONDS", 90, 5, 120),
+                   number("GWAI_FAILURE_THRESHOLD", 3, 1, 10))

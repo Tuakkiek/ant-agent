@@ -1,4 +1,4 @@
-"""ANT OpenRouter v1. Zalo -> persistent PostgreSQL queue -> AI -> private Zalo."""
+"""ANT dual-provider AI. Zalo -> persistent PostgreSQL queue -> AI -> private Zalo."""
 import asyncio
 from contextlib import asynccontextmanager
 import json
@@ -11,7 +11,7 @@ from fastapi import FastAPI, HTTPException, Request
 
 from services.settings import Settings
 from services.ai_store import Store, QueueFull
-from services.openrouter_client import OpenRouter
+from services.ai_router import ProviderRouter
 from services.ai_worker import Worker
 from services.zalo_service import send_zalo_message
 from services.media import image_host, MediaError
@@ -27,7 +27,7 @@ async def lifespan(app):
         cfg=Settings.load()
         store=Store(cfg)
         await asyncio.to_thread(store.init)
-        worker=Worker(store,OpenRouter(cfg),send_zalo_message)
+        worker=Worker(store,ProviderRouter(cfg),send_zalo_message)
     except Exception as exc:
         # Avoid printing database URI, OpenRouter key or other raw exception messages.
         raise RuntimeError("ANT startup failed: check runtime configuration and PostgreSQL ("+
@@ -59,10 +59,11 @@ async def ready(request: Request):
             raise RuntimeError("worker unavailable")
     except Exception:
         raise HTTPException(status_code=503,detail="ANT not ready") from None
-    return {"status":"ok","ai_provider":"openrouter","postgres":"ok","worker":"ok",
+    providers=worker.client.status()
+    return {"status":"ok","ai_provider":"gwai","providers":providers,"postgres":"ok","worker":"ok",
             "website_write":False, "features":{"vision":request.app.state.cfg.vision_enabled,
             "web_search":request.app.state.cfg.search_enabled,"catalog_mode":request.app.state.cfg.catalog_mode},
-            "model":request.app.state.cfg.model,"advanced_model":request.app.state.cfg.advanced_model}
+            "model":request.app.state.cfg.gwai_model,"advanced_model":request.app.state.cfg.gwai_advanced_model}
 
 
 def read_id(value):

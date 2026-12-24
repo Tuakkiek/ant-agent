@@ -72,6 +72,13 @@ class Store:
               request_id text, model text, prompt_tokens integer, completion_tokens integer,
               cost numeric, web_search_requests integer NOT NULL DEFAULT 0)""")
             c.execute("CREATE INDEX IF NOT EXISTS ant_ai_usage_recent_idx ON ant_ai_usage(admin_id,created_at)")
+            # Additive migration: old costs remain explicitly OpenRouter USD.
+            for table in ("ant_ai_jobs", "ant_ai_usage"):
+                c.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS provider text DEFAULT 'openrouter'")
+                c.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS cost_unit text DEFAULT 'USD'")
+            for column, definition in (("status", "text DEFAULT 'success'"), ("error_code", "text"),
+                                       ("fallback_reason", "text"), ("purpose", "text DEFAULT 'completion'")):
+                c.execute(f"ALTER TABLE ant_ai_usage ADD COLUMN IF NOT EXISTS {column} {definition}")
 
     def reserve_extra(self,c,row):
         # Same advisory-locked worker, every HTTP request counts, including nested research.
@@ -85,9 +92,13 @@ class Store:
 
     def record_usage(self,c,row,data):
         c.execute("""INSERT INTO ant_ai_usage(job_id,admin_id,request_id,model,prompt_tokens,
-                  completion_tokens,cost,web_search_requests) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
+                  completion_tokens,cost,web_search_requests,provider,cost_unit,status,error_code,fallback_reason,purpose)
+                  VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
                   (row["id"],self.cfg.admin,data["request_id"],data["model"],data["prompt_tokens"],
-                   data["completion_tokens"],data["cost"],data["web_search_requests"]))
+                   data["completion_tokens"],data["cost"],data["web_search_requests"],
+                   data.get("provider", "openrouter"),data.get("cost_unit", "USD"),
+                   data.get("status", "success"),data.get("error_code"),data.get("fallback_reason"),
+                   data.get("purpose", "completion")))
 
     def enqueue_image(self, chat, message, body, photo_url, album_id=None):
         """Persist one image into a rolling, chat-scoped group. The group job is delayed."""
@@ -283,10 +294,11 @@ class Store:
     def save_answer(self,c,row,answer,kind="chat",error=None):
         with c.transaction():
             result = c.execute("""UPDATE ant_ai_jobs SET state='ready',answer=%s,kind=%s,error_code=%s,photo_url=NULL,
-                      request_id=%s,model=%s,prompt_tokens=%s,completion_tokens=%s,cost=%s,due_at=now()
+                      request_id=%s,model=%s,prompt_tokens=%s,completion_tokens=%s,cost=%s,
+                      provider=%s,cost_unit=%s,due_at=now()
                       WHERE id=%s AND state IN ('running','queued') RETURNING id""",
                      (answer.text,kind,error,answer.request_id,answer.model,answer.prompt_tokens,
-                      answer.completion_tokens,answer.cost,row["id"])).fetchone()
+                      answer.completion_tokens,answer.cost,answer.provider,answer.cost_unit,row["id"])).fetchone()
             if not result:
                 raise RuntimeError("save conflict")
             self.close_image_group(c,row)
