@@ -1,5 +1,6 @@
 import copy
 from dataclasses import replace
+import io
 import json
 import os
 import unittest
@@ -12,6 +13,7 @@ import main
 from services.ai_router import ProviderRouter, CircuitBreaker
 from services.gwai_client import GWAI
 from services.openrouter_client import OpenRouter, AIError, parse_object
+from services import verify_gwai
 from test_engine import cfg, response, tool
 from test_media import TEST_ENV
 
@@ -42,9 +44,8 @@ def create(gw_responses=(), or_responses=(), warm=True, config=None):
     now = [1000.0]
     client = ProviderRouter(config, GWAI(config, gs), OpenRouter(config, osession), lambda: now[0])
     if warm:
-        for model in (config.gwai_model, config.gwai_advanced_model):
-            for feature in ("text", "vision", "tools", "json", "structured_output"):
-                client.verified[(model, feature)] = (now[0], "supported")
+        for feature in ("text", "vision", "tools", "json", "structured_output"):
+            client.verified[(config.gwai_model, feature)] = (now[0], "supported")
     return client, gbodies, obodies, now
 
 
@@ -67,10 +68,16 @@ class GatewayTests(unittest.TestCase):
         self.assertNotIn("reasoning", bodies[0])
         self.assertNotIn("provider", bodies[0])
 
-    def test_advanced_model(self):
-        client, bodies, _, _ = create([gateway()])
-        client.complete([{"role": "user", "content": "hello"}], True, None, Mock(), None)
-        self.assertEqual(bodies[0]["model"], "gemini-4-carbon")
+    def test_all_task_levels_use_hydrogen_and_one_token_budget(self):
+        config = replace(cfg(), gwai_api_key="gwai-test-key", gwai_max_tokens=3072)
+        client, bodies, fallback, _ = create([gateway(), gateway()], config=config)
+        observed = []
+        for advanced in (False, True):
+            client.complete([{"role": "user", "content": "hello"}], advanced, None, Mock(), observed.append)
+        self.assertEqual([body["model"] for body in bodies], ["gemini-4-hydrogen"] * 2)
+        self.assertEqual([body["max_tokens"] for body in bodies], [3072] * 2)
+        self.assertEqual([meta["model"] for meta in observed], ["gemini-4-hydrogen"] * 2)
+        self.assertEqual(fallback, [])
 
     def test_unknown_gateway_cost_is_not_usd_or_estimated_credit(self):
         client, _, _, _ = create([gateway(usage={"input_tokens": 8, "output_tokens": 3, "cost": .2})])
@@ -167,6 +174,20 @@ class GatewayTests(unittest.TestCase):
 
 
 class FailoverTests(unittest.TestCase):
+    def test_gateway_failure_preserves_both_openrouter_tiers(self):
+        for advanced in (False, True):
+            with self.subTest(advanced=advanced):
+                client, bodies, fallback, _ = create([requests.Timeout()], [response({"content": "ok"})])
+                observed = []
+                client.complete([{"role": "user", "content": "hello"}], advanced, None, Mock(), observed.append)
+                self.assertEqual(bodies[0]["model"], "gemini-4-hydrogen")
+                self.assertEqual(observed[0]["model"], "gemini-4-hydrogen")
+                self.assertEqual(observed[-1]["fallback_reason"], "timeout")
+                config = client.settings
+                self.assertEqual(fallback[0]["model"], config.advanced_model if advanced else config.model)
+                self.assertEqual(fallback[0]["reasoning"]["effort"], config.advanced_reasoning if advanced else config.reasoning)
+                self.assertEqual(fallback[0]["max_tokens"], config.advanced_tokens if advanced else config.max_tokens)
+
     def test_failures_are_sequential_and_reason_is_observed(self):
         for failure, reason in [(requests.Timeout(), "timeout"), (requests.ConnectionError(), "network"),
                                 (Mock(status_code=402, headers={}), "402"), (Mock(status_code=429, headers={}), "429"),
@@ -237,6 +258,23 @@ class FailoverTests(unittest.TestCase):
         self.assertEqual(fallback[0]["model"], "google/gemini-3.8-flash")
         self.assertEqual(fallback[0]["reasoning"], {"effort": "high"})
 
+    def test_research_uses_hydrogen_for_tools_and_synthesis_with_openrouter_search(self):
+        config = replace(cfg(), gwai_api_key="gwai-test-key", search_enabled=True, catalog_mode="disabled")
+        block = {"type": "tool_use", "id": "research-1", "name": "research_product",
+                 "input": {"query": "Redmi K90 specifications"}}
+        search = {"content": '{"summary":"Public specifications","needs_verification":false}',
+                  "annotations": [{"url_citation": {"url": "https://www.mi.com/specs"}}]}
+        client, bodies, fallback, _ = create([gateway(blocks=[block], stop="tool_use"), gateway("Tổng hợp")],
+            [response({"content": "invalid JSON"}), response(search, usage={"prompt_tokens": 10, "completion_tokens": 5,
+                "cost": .01, "server_tool_use_details": {"web_search_requests": 1}})], config=config)
+        answer = client.chat([], "tra cứu điện thoại")
+        self.assertEqual(answer.provider, "gwai")
+        self.assertIn("https://www.mi.com/specs", answer.text)
+        self.assertEqual([body["model"] for body in bodies], ["gemini-4-hydrogen"] * 2)
+        self.assertEqual([body["model"] for body in fallback], [config.model, config.advanced_model])
+        self.assertEqual([body["reasoning"]["effort"] for body in fallback], ["low", "high"])
+        self.assertEqual(json.loads(bodies[1]["messages"][-1]["content"][0]["content"])["summary"], "Public specifications")
+
     def test_missing_key_graceful_fallback(self):
         client, bodies, _, _ = create([], [response({"content": "ok"})], config=replace(cfg(), gwai_api_key=""))
         observed = []
@@ -280,35 +318,46 @@ class VerificationAndBreakerTests(unittest.TestCase):
 
     def test_multi_image_probe_uses_two_images_and_checks_answer(self):
         client, bodies, _, _ = create([gateway('{"colors":["red","blue"]}')], warm=False)
-        client._verify("vision", False, Mock(), None)
+        client._verify("vision", Mock(), None)
         blocks = bodies[0]["messages"][0]["content"]
         self.assertEqual(sum(b["type"] == "image" for b in blocks), 2)
         self.assertNotIn('red', blocks[0]["text"])
         client, _, _, _ = create([gateway('{"colors":["blue","red"]}')], warm=False)
         with self.assertRaisesRegex(AIError, "invalid_response"):
-            client._verify("vision", False, Mock(), None)
+            client._verify("vision", Mock(), None)
 
     def test_tools_probe_verifies_roundtrip(self):
         block = {"type": "tool_use", "id": "probe-id", "name": "ant_probe", "input": {"nonce": "ant-check"}}
         client, bodies, _, _ = create([gateway(blocks=[block], stop="tool_use"), gateway('{"ant_ok":true}')], warm=False)
-        client._verify("tools", False, Mock(), None)
+        client._verify("tools", Mock(), None)
         self.assertEqual(bodies[1]["messages"][-1]["content"][0]["tool_use_id"], "probe-id")
         self.assertEqual(client.verified[(client.settings.gwai_model, "tools")][1], "supported")
 
-    def test_cold_vision_escalation_stays_within_existing_six_call_limit(self):
+    def test_cold_vision_followup_reuses_hydrogen_probe_and_all_images(self):
         first = {"brand": "vivo", "model": None, "color": "đen", "ram_gb": None, "storage_gb": None,
                  "possible_models": ["X100", "X100s"], "evidence": [], "requires_verification": True}
         final = {**first, "model": "X100s", "possible_models": ["X100s"], "requires_verification": False}
         client, bodies, fallback, _ = create([gateway('{"colors":["red","blue"]}'), gateway(json.dumps(first)),
-                                             gateway('{"colors":["red","blue"]}'), gateway(json.dumps(final))], warm=False)
+                                             gateway(json.dumps(final))], warm=False)
         reserve = Mock(return_value=True)
         with patch("services.openrouter_client.download_image", return_value="data:image/jpeg;base64,AQ=="):
-            answer = client.chat([], "vision", photo_urls=["https://res.cloudinary.com/1"], reserve=reserve)
+            answer = client.chat([], "vision", photo_urls=["https://res.cloudinary.com/1", "https://res.cloudinary.com/2"], reserve=reserve)
         self.assertIn("X100s", answer.text)
-        self.assertEqual(len(bodies), 4)
+        self.assertEqual(len(bodies), 3)
         self.assertEqual(fallback, [])
-        self.assertEqual([body["model"] for body in bodies], ["gemini-4-hydrogen"] * 2 + ["gemini-4-carbon"] * 2)
-        self.assertEqual(reserve.call_count, 3)
+        self.assertEqual([body["model"] for body in bodies], ["gemini-4-hydrogen"] * 3)
+        for body in bodies[1:]:
+            self.assertEqual(sum(block["type"] == "image" for block in body["messages"][-1]["content"]), 2)
+        self.assertEqual(reserve.call_count, 2)
+
+    def test_probe_cache_is_shared_across_task_levels(self):
+        client, bodies, fallback, _ = create([gateway('{"ant_ok":true}'), gateway(), gateway()], warm=False)
+        observed = []
+        for advanced in (False, True):
+            client.complete([{"role": "user", "content": "hello"}], advanced, None, Mock(), observed.append)
+        self.assertEqual([meta["purpose"] for meta in observed], ["capability_probe", "completion", "completion"])
+        self.assertEqual([body["model"] for body in bodies], ["gemini-4-hydrogen"] * 3)
+        self.assertEqual(fallback, [])
 
     def test_breaker_opens_and_recovers_after_five_minutes(self):
         client, bodies, fallback, now = create([requests.Timeout(), requests.Timeout(), requests.Timeout(), gateway("restored")],
@@ -369,7 +418,12 @@ class VerificationAndBreakerTests(unittest.TestCase):
         self.assertEqual(result.status_code, 200)
         providers = result.json()["providers"]
         self.assertEqual(providers["primary"]["provider"], "gwai")
+        self.assertEqual(result.json()["model"], "gemini-4-hydrogen")
+        self.assertNotIn("advanced_model", result.json())
+        self.assertNotIn("advanced_model", providers["primary"])
+        self.assertEqual(list(providers["primary"]["capabilities"]), ["gemini-4-hydrogen"])
         self.assertEqual(providers["fallback"]["provider"], "openrouter")
+        self.assertEqual(providers["fallback"]["advanced_model"], client.settings.advanced_model)
         self.assertNotIn("gwai-test-key", result.text)
         client.gwai.session.post.assert_not_called()
         client.openrouter.session.post.assert_not_called()
@@ -383,6 +437,47 @@ class VerificationAndBreakerTests(unittest.TestCase):
         with patch.dict(os.environ, {**TEST_ENV, "ANT_WEBSITE_WRITE_ENABLED": "true"}, clear=True):
             with self.assertRaises(ValueError):
                 Settings.load()
+
+    def test_legacy_gateway_model_env_cannot_select_another_model(self):
+        from services.settings import Settings
+        with patch.dict(os.environ, {**TEST_ENV, "GWAI_MODEL": "legacy-model", "GWAI_ADVANCED_MODEL": "legacy-advanced",
+                                     "GWAI_MAX_TOKENS": "3072"}, clear=True):
+            config = Settings.load()
+        self.assertEqual(config.gwai_model, "gemini-4-hydrogen")
+        self.assertFalse(hasattr(config, "gwai_advanced_model"))
+        self.assertEqual(config.gwai_max_tokens, 3072)
+        with self.assertRaises((ValueError, TypeError)):
+            replace(config, gwai_model="other-model")
+
+    def test_gateway_token_budget_validated(self):
+        from services.settings import Settings
+        for value in ("127", "8193", "invalid"):
+            with self.subTest(value=value), patch.dict(os.environ, {**TEST_ENV, "GWAI_MAX_TOKENS": value}, clear=True):
+                with self.assertRaises(ValueError):
+                    Settings.load()
+
+    def test_verification_cli_only_probes_hydrogen(self):
+        block = {"type": "tool_use", "id": "probe-id", "name": "ant_probe", "input": {"nonce": "ant-check"}}
+        client, bodies, fallback, _ = create([gateway('{"ant_ok":true}'), gateway('{"colors":["red","blue"]}'),
+            gateway(blocks=[block], stop="tool_use"), gateway('{"ant_ok":true}'), gateway('{"ant_ok":true}')], warm=False)
+        client.gwai.session.get.return_value = Mock(status_code=200)
+        client.gwai.session.get.return_value.json.return_value = {"data": [{"id": "gemini-4-hydrogen"}]}
+        output = io.StringIO()
+        with (patch.dict(os.environ, {"GWAI_API_KEY": "gwai-test-key", "GWAI_MODEL": "legacy-model",
+                                      "GWAI_ADVANCED_MODEL": "legacy-advanced"}, clear=True),
+              patch.object(verify_gwai, "load_dotenv"), patch.object(verify_gwai, "ProviderRouter", return_value=client) as factory,
+              patch("sys.stdout", output)):
+            self.assertEqual(verify_gwai.main(), 0)
+        self.assertEqual(factory.call_args.args[0].gwai_model, "gemini-4-hydrogen")
+        report = json.loads(output.getvalue())
+        self.assertEqual(list(report["models"]), ["gemini-4-hydrogen"])
+        self.assertEqual(report["registry"]["requested_models_listed"], {"gemini-4-hydrogen": True})
+        for feature in ("text", "vision", "tools", "json", "structured_output"):
+            self.assertEqual(report["models"]["gemini-4-hydrogen"][feature], "supported")
+        self.assertEqual([body["model"] for body in bodies], ["gemini-4-hydrogen"] * 5)
+        self.assertEqual(fallback, [])
+        client.gwai.session.close.assert_called_once()
+        client.openrouter.session.close.assert_called_once()
 
 
 if __name__ == "__main__":

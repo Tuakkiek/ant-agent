@@ -64,13 +64,17 @@ class ProviderRouter(OpenRouter):
     def _send(self, client, provider, messages, advanced, tools, book, observe, validator=None,
               response_format=None, fallback_reason=None, purpose="completion", tool_validator=None):
         book()
-        model = ((self.settings.gwai_advanced_model if advanced else self.settings.gwai_model) if provider == "gwai"
+        model = (self.settings.gwai_model if provider == "gwai"
                  else (self.settings.advanced_model if advanced else self.settings.model))
         meta = {"provider": provider, "model": model, "request_id": None, "prompt_tokens": None,
                 "completion_tokens": None, "cost": None, "cost_unit": "GWAI_UNKNOWN" if provider == "gwai" else "USD",
                 "web_search_requests": 0, "fallback_reason": fallback_reason, "purpose": purpose}
         try:
-            data = client._request(messages, advanced, tools, response_format)
+            # Task escalation only selects an OpenRouter fallback tier.
+            if provider == "gwai":
+                data = client._request(messages, tools=tools, response_format=response_format)
+            else:
+                data = client._request(messages, advanced, tools, response_format)
             meta.update(self._metadata(data, model))
             meta.update(provider=provider, fallback_reason=fallback_reason)
             if provider == "openrouter":
@@ -98,8 +102,8 @@ class ProviderRouter(OpenRouter):
             observe(meta)
         return data, meta
 
-    def _verify(self, feature, advanced, book, observe):
-        model = self.settings.gwai_advanced_model if advanced else self.settings.gwai_model
+    def _verify(self, feature, book, observe):
+        model = self.settings.gwai_model
         key = (model, feature)
         cached = self.verified.get(key)
         if cached and self.clock() - cached[0] < 300:
@@ -139,20 +143,20 @@ class ProviderRouter(OpenRouter):
             def probe_tool_result(data):
                 if data["choices"][0]["message"].get("tool_calls"):
                     raise AIError("invalid_probe")
-            data, _ = self._send(self.gwai, "gwai", messages, advanced, tools, book, observe, check, fmt, purpose="capability_probe",
+            data, _ = self._send(self.gwai, "gwai", messages, False, tools, book, observe, check, fmt, purpose="capability_probe",
                                  tool_validator=probe_tool_call if feature == "tools" else None)
             if feature == "tools":
                 msg = data["choices"][0]["message"]
                 calls = msg.get("tool_calls") or []
                 messages += [msg, {"role": "tool", "tool_call_id": calls[0]["id"], "content": '{"ant_ok":true}'}]
-                self._send(self.gwai, "gwai", messages, advanced, tools, book, observe,
+                self._send(self.gwai, "gwai", messages, False, tools, book, observe,
                            lambda text, *_: self._check_probe_json(text), purpose="capability_probe", tool_validator=probe_tool_result)
         except AIError as exc:
             if feature != "text" and (exc.code in ("400", "422") or exc.code.startswith("unsupported_")):
                 self.verified[key] = (self.clock(), "unsupported")
             raise
         # A valid multi-image/JSON response also proves plain text and JSON support.
-        # Reuse that evidence to keep cold-start model escalation within the job quota.
+        # Follow-up attempts share this evidence and the same job quota.
         implied = {feature, "text"}
         if feature in ("vision", "tools", "json", "structured_output"):
             implied.add("json")
@@ -194,7 +198,7 @@ class ProviderRouter(OpenRouter):
                     features.append("structured_output")
                 features.append("text")
                 for feature in features:
-                    self._verify(feature, advanced, book, observe)
+                    self._verify(feature, book, observe)
                 result = self._send(self.gwai, "gwai", messages, advanced, tools, book, observe, validator, response_format,
                                     tool_validator=check_tools)
             except AIError as exc:
@@ -228,10 +232,9 @@ class ProviderRouter(OpenRouter):
         cfg = self.settings
         verified = self.verified.copy()
         return {"primary": {"provider": "gwai", "configured": bool(cfg.gwai_api_key), "last_status": self.last["gwai"],
-                            "model": cfg.gwai_model, "advanced_model": cfg.gwai_advanced_model, "circuit": self.breaker.status(),
-                            "capabilities": {model: {feature: {"status": status if self.clock()-at < 300 else "expired"}
-                                                      for (m, feature), (at, status) in verified.items() if m == model}
-                                             for model in (cfg.gwai_model, cfg.gwai_advanced_model)},
+                            "model": cfg.gwai_model, "circuit": self.breaker.status(),
+                            "capabilities": {cfg.gwai_model: {feature: {"status": status if self.clock()-at < 300 else "expired"}
+                                                      for (m, feature), (at, status) in verified.items() if m == cfg.gwai_model}},
                             "web_search": "unverified_fallback"},
                 "fallback": {"provider": "openrouter", "configured": bool(cfg.api_key), "last_status": self.last["openrouter"],
                              "last_fallback_reason": self.last_fallback_reason,

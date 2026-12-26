@@ -51,10 +51,11 @@ class Settings:
     vision_group_wait: int = 5
     gwai_api_key: str = field(default="", repr=False)
     gwai_base_url: str = "https://1gw.gwai.cloud"
-    gwai_model: str = "gemini-4-hydrogen"
-    gwai_advanced_model: str = "gemini-4-carbon"
+    # Fixed for every GWAI task, including probes and follow-up completions.
+    gwai_model: str = field(default="gemini-4-hydrogen", init=False)
     gwai_timeout: int = 90
     gwai_failure_threshold: int = 3
+    gwai_max_tokens: int = 4096
 
     @classmethod
     def load(cls):
@@ -113,7 +114,6 @@ class Settings:
                    number("ANT_VISION_MAX_IMAGES", 20, 1, 50),
                    number("ANT_VISION_GROUP_WAIT_SECONDS", 5, 1, 30),
                    os.getenv("GWAI_API_KEY", "").strip(), "https://1gw.gwai.cloud",
-                   os.getenv("GWAI_MODEL", "gemini-4-hydrogen").strip() or "gemini-4-hydrogen",
-                   os.getenv("GWAI_ADVANCED_MODEL", "gemini-4-carbon").strip() or "gemini-4-carbon",
                    number("GWAI_TIMEOUT_SECONDS", 90, 5, 120),
-                   number("GWAI_FAILURE_THRESHOLD", 3, 1, 10))
+                   number("GWAI_FAILURE_THRESHOLD", 3, 1, 10),
+                   number("GWAI_MAX_TOKENS", 4096, 128, 8192))

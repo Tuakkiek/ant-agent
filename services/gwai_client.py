@@ -53,7 +53,7 @@ class GWAI:
                 result.append({"role": role, "content": blocks})
         return "\n\n".join(system), result
 
-    def _request(self, messages, advanced=False, tools=None, response_format=None):
+    def _request(self, messages, tools=None, response_format=None):
         cfg = self.settings
         if not cfg.gwai_api_key:
             raise AIError("not_configured")
@@ -61,9 +61,9 @@ class GWAI:
             # Native server search semantics/citations have not been verified on this gateway.
             raise AIError("unsupported_web_search")
         system, converted = self.messages(redact(messages, cfg))
-        body = {"model": cfg.gwai_advanced_model if advanced else cfg.gwai_model,
+        body = {"model": cfg.gwai_model,
                 "system": system, "messages": converted, "stream": False,
-                "max_tokens": cfg.advanced_tokens if advanced else cfg.max_tokens}
+                "max_tokens": cfg.gwai_max_tokens}
         if tools:
             body["tools"] = [{"name": t["function"]["name"], "description": t["function"].get("description", ""),
                               "input_schema": t["function"]["parameters"]} for t in tools]

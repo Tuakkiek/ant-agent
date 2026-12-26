@@ -63,7 +63,7 @@ async def ready(request: Request):
     return {"status":"ok","ai_provider":"gwai","providers":providers,"postgres":"ok","worker":"ok",
             "website_write":False, "features":{"vision":request.app.state.cfg.vision_enabled,
             "web_search":request.app.state.cfg.search_enabled,"catalog_mode":request.app.state.cfg.catalog_mode},
-            "model":request.app.state.cfg.gwai_model,"advanced_model":request.app.state.cfg.gwai_advanced_model}
+            "model":request.app.state.cfg.gwai_model}
 
 
 def read_id(value):
