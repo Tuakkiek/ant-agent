@@ -18,6 +18,7 @@ def main():
     load_dotenv()
     cfg = Settings("probe-admin", "probe-group", "ANT", "", "", "", "", 30, 512, 12000, 10, 1, 100, 7, 30,
                    gwai_api_key=os.getenv("GWAI_API_KEY", "").strip(),
+                   gwai_model=os.getenv("GWAI_MODEL", "").strip() or "gemini-4-hydrogen",
                    gwai_max_tokens=number("GWAI_MAX_TOKENS", 4096, 128, 8192))
     router = ProviderRouter(cfg)
     report = {"checked_at": datetime.now(timezone.utc).isoformat(), "base_url": cfg.gwai_base_url,

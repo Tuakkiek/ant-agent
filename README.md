@@ -6,10 +6,10 @@ FastAPI nhận webhook Zalo, kiểm tra ADMIN/group/secret, đưa vào hàng đ�
 
 | Vai trò | Endpoint | Model |
 | --- | --- | --- |
-| GWAI ưu tiên | `https://1gw.gwai.cloud/v1/messages` | Duy nhất `gemini-4-hydrogen` cho mọi tác vụ |
+| GWAI ưu tiên | `https://1gw.gwai.cloud/v1/messages` | `GWAI_MODEL` cho mọi tác vụ, mặc định `gemini-4-hydrogen` |
 | OpenRouter dự phòng | `https://openrouter.ai/api/v1/chat/completions` | Thường: `google/gemini-3.5-flash-lite`, reasoning `low`; nâng cao: `google/gemini-3.8-flash`, reasoning `high` |
 
-GWAI cố định model trong `Settings`, không chia thường/nâng cao. Các biến legacy `GWAI_MODEL` và `GWAI_ADVANCED_MODEL` không còn được đọc; giá trị cũ trong môi trường không thể đổi model. `GWAI_MAX_TOKENS` là giới hạn đầu ra chung cho GWAI (mặc định 4096), độc lập với cấu hình token/reasoning/model của OpenRouter.
+GWAI đọc model từ biến môi trường `GWAI_MODEL`, dùng chung cho tin nhắn thường, tin nhắn phức tạp, probe và các lượt xử lý tiếp theo; mặc định `gemini-4-hydrogen` nếu biến thiếu hoặc trống. Muốn đổi model, sửa `GWAI_MODEL` trong `.env` hoặc runtime secrets rồi khởi động lại ứng dụng. `GWAI_ADVANCED_MODEL` không được sử dụng. `GWAI_MAX_TOKENS` là giới hạn đầu ra chung cho GWAI (mặc định 4096), độc lập với cấu hình token/reasoning/model của OpenRouter.
 
 GWAI dùng `x-api-key`, `anthropic-version: 2023-06-01`, `content-type: application/json`. Adapter tách system prompt, đổi nhiều ảnh data URL sang image/base64, function definitions sang `input_schema`, lời gọi sang `tool_use`, kết quả sang `tool_result`. OpenRouter giữ Chat Completions, reasoning, privacy `data_collection=deny` và `require_parameters=true` hiện có.
 
@@ -25,7 +25,7 @@ Kiểm chứng độc lập, không cần DB/Zalo và không dùng dữ liệu h
 .\.venv\Scripts\python.exe -m services.verify_gwai
 ```
 
-Lệnh đọc key cục bộ, kiểm tra registry và chỉ probe `gemini-4-hydrogen` bằng dữ liệu tổng hợp; in metadata đã lọc. Exit 2 nếu chưa kiểm chứng text của Hydrogen, kể cả thiếu key. Probe có thể tính phí; không gọi OpenRouter, website hoặc Zalo. Báo cáo CLI riêng, không ghi usage production hoặc làm nóng cache worker.
+Lệnh đọc key và `GWAI_MODEL` cục bộ, kiểm tra registry và chỉ probe model đã cấu hình bằng dữ liệu tổng hợp; in metadata đã lọc. Exit 2 nếu chưa kiểm chứng text của model, kể cả thiếu key. Probe có thể tính phí; không gọi OpenRouter, website hoặc Zalo. Báo cáo CLI riêng, không ghi usage production hoặc làm nóng cache worker.
 
 ## Routing và circuit breaker
 
@@ -52,6 +52,7 @@ Giữ `.env` thật ngoài Git. Bổ sung `GWAI_API_KEY` bằng secret tài kho�
 ANT_AI_PROVIDER=gwai
 GWAI_API_KEY=
 GWAI_BASE_URL=https://1gw.gwai.cloud
+GWAI_MODEL=gemini-4-hydrogen
 GWAI_MAX_TOKENS=4096
 GWAI_TIMEOUT_SECONDS=90
 GWAI_FAILURE_THRESHOLD=3
@@ -62,7 +63,7 @@ OPENROUTER_ADVANCED_MODEL=google/gemini-3.8-flash
 OPENROUTER_ADVANCED_REASONING_EFFORT=high
 ```
 
-Giá trị legacy `ANT_AI_PROVIDER=openrouter` được chấp nhận để nâng cấp cấu hình cũ, nhưng router luôn ưu tiên GWAI. Base URL giới hạn đúng host cấu hình; không redirect mang theo credentials. Khi nâng cấp, bỏ hai biến model GWAI cũ khỏi `.env`/runtime secrets; chỉ cấu hình key, timeout, token và circuit cho GWAI.
+Giá trị legacy `ANT_AI_PROVIDER=openrouter` được chấp nhận để nâng cấp cấu hình cũ, nhưng router luôn ưu tiên GWAI. Base URL giới hạn đúng host cấu hình; không redirect mang theo credentials. Khi nâng cấp, đặt `GWAI_MODEL=gemini-4-hydrogen` và bỏ `GWAI_ADVANCED_MODEL` khỏi `.env`/runtime secrets. OpenRouter vẫn dự phòng khi GWAI thiếu key, gặp lỗi hoặc không hỗ trợ tính năng; các biến `OPENROUTER_MODEL` và `OPENROUTER_ADVANCED_MODEL` chỉ chọn model dự phòng.
 
 ```powershell
 python -m venv .venv
@@ -75,7 +76,7 @@ Chỉ khởi động ứng dụng khi muốn kết nối DB/Zalo theo `.env`. St
 
 ## Readiness và báo cáo chi phí
 
-`GET /ready` kiểm tra DB/heartbeat worker, trả `providers.primary`/`providers.fallback`: provider, model, configured, last_status; GWAI thêm circuit, retry_after_seconds và capability đã probe. `model` cấp cao nhất và `providers.primary.model` đều là `gemini-4-hydrogen`; không còn `advanced_model` ở hai cấp này. `providers.fallback` vẫn trả cả `model` và `advanced_model` của OpenRouter. Endpoint không gọi model/kiểm tra số dư. `configured` không chứng minh key hợp lệ/còn credit.
+`GET /ready` kiểm tra DB/heartbeat worker, trả `providers.primary`/`providers.fallback`: provider, model, configured, last_status; GWAI thêm circuit, retry_after_seconds và capability đã probe. `model` cấp cao nhất và `providers.primary.model` đều theo `GWAI_MODEL`; không còn `advanced_model` ở hai cấp này. `providers.fallback` vẫn trả cả `model` và `advanced_model` của OpenRouter. Endpoint không gọi model/kiểm tra số dư. `configured` không chứng minh key hợp lệ/còn credit.
 
 `ant_ai_usage` ghi từng attempt/probe: provider, model, token, cost, cost_unit, status, error_code, fallback_reason, purpose, search count. Log không chứa payload/lỗi thô. Migration chỉ thêm trường; lịch sử OpenRouter giữ đơn vị USD. Job giữ provider của câu trả lời cuối; chi tiết từng provider nằm trong usage.
 

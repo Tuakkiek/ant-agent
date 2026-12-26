@@ -79,6 +79,23 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual([meta["model"] for meta in observed], ["gemini-4-hydrogen"] * 2)
         self.assertEqual(fallback, [])
 
+    def test_configured_model_is_shared_by_probes_and_all_task_levels(self):
+        from services.settings import Settings
+        with patch.dict(os.environ, {**TEST_ENV, "GWAI_API_KEY": "gwai-test-key",
+                                     "GWAI_MODEL": " custom-gateway-model "}, clear=True):
+            config = Settings.load()
+        replies = [gateway('{"ant_ok":true}'), gateway(), gateway()]
+        for reply in replies:
+            reply.json.return_value["model"] = config.gwai_model
+        client, bodies, fallback, _ = create(replies, config=config, warm=False)
+        observed = []
+        for advanced in (False, True):
+            client.complete([{"role": "user", "content": "hello"}], advanced, None, Mock(), observed.append)
+        self.assertEqual([body["model"] for body in bodies], ["custom-gateway-model"] * 3)
+        self.assertEqual([meta["model"] for meta in observed], ["custom-gateway-model"] * 3)
+        self.assertEqual(fallback, [])
+        self.assertEqual(list(client.status()["primary"]["capabilities"]), ["custom-gateway-model"])
+
     def test_unknown_gateway_cost_is_not_usd_or_estimated_credit(self):
         client, _, _, _ = create([gateway(usage={"input_tokens": 8, "output_tokens": 3, "cost": .2})])
         answer = client.chat([], "hello")
@@ -438,16 +455,21 @@ class VerificationAndBreakerTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 Settings.load()
 
-    def test_legacy_gateway_model_env_cannot_select_another_model(self):
+    def test_gateway_model_env_selects_one_model_for_all_tasks(self):
         from services.settings import Settings
         with patch.dict(os.environ, {**TEST_ENV, "GWAI_MODEL": "legacy-model", "GWAI_ADVANCED_MODEL": "legacy-advanced",
                                      "GWAI_MAX_TOKENS": "3072"}, clear=True):
             config = Settings.load()
-        self.assertEqual(config.gwai_model, "gemini-4-hydrogen")
+        self.assertEqual(config.gwai_model, "legacy-model")
         self.assertFalse(hasattr(config, "gwai_advanced_model"))
         self.assertEqual(config.gwai_max_tokens, 3072)
-        with self.assertRaises((ValueError, TypeError)):
-            replace(config, gwai_model="other-model")
+        self.assertEqual(replace(config, gwai_model="other-model").gwai_model, "other-model")
+
+    def test_missing_or_blank_gateway_model_uses_hydrogen(self):
+        from services.settings import Settings
+        for extra in ({}, {"GWAI_MODEL": ""}, {"GWAI_MODEL": "   "}):
+            with self.subTest(extra=extra), patch.dict(os.environ, {**TEST_ENV, **extra}, clear=True):
+                self.assertEqual(Settings.load().gwai_model, "gemini-4-hydrogen")
 
     def test_gateway_token_budget_validated(self):
         from services.settings import Settings
@@ -457,24 +479,32 @@ class VerificationAndBreakerTests(unittest.TestCase):
                     Settings.load()
 
     def test_verification_cli_only_probes_hydrogen(self):
+        self._assert_verification_cli_model("gemini-4-hydrogen")
+
+    def test_verification_cli_uses_configured_model(self):
+        self._assert_verification_cli_model("custom-gateway-model")
+
+    def _assert_verification_cli_model(self, model):
         block = {"type": "tool_use", "id": "probe-id", "name": "ant_probe", "input": {"nonce": "ant-check"}}
         client, bodies, fallback, _ = create([gateway('{"ant_ok":true}'), gateway('{"colors":["red","blue"]}'),
-            gateway(blocks=[block], stop="tool_use"), gateway('{"ant_ok":true}'), gateway('{"ant_ok":true}')], warm=False)
+            gateway(blocks=[block], stop="tool_use"), gateway('{"ant_ok":true}'), gateway('{"ant_ok":true}')], warm=False,
+            config=replace(cfg(), gwai_api_key="gwai-test-key", gwai_model=model))
         client.gwai.session.get.return_value = Mock(status_code=200)
-        client.gwai.session.get.return_value.json.return_value = {"data": [{"id": "gemini-4-hydrogen"}]}
+        client.gwai.session.get.return_value.json.return_value = {"data": [{"id": model}]}
         output = io.StringIO()
-        with (patch.dict(os.environ, {"GWAI_API_KEY": "gwai-test-key", "GWAI_MODEL": "legacy-model",
+        model_env = {"GWAI_MODEL": " " + model + " "} if model != "gemini-4-hydrogen" else {}
+        with (patch.dict(os.environ, {"GWAI_API_KEY": "gwai-test-key", **model_env,
                                       "GWAI_ADVANCED_MODEL": "legacy-advanced"}, clear=True),
               patch.object(verify_gwai, "load_dotenv"), patch.object(verify_gwai, "ProviderRouter", return_value=client) as factory,
               patch("sys.stdout", output)):
             self.assertEqual(verify_gwai.main(), 0)
-        self.assertEqual(factory.call_args.args[0].gwai_model, "gemini-4-hydrogen")
+        self.assertEqual(factory.call_args.args[0].gwai_model, model)
         report = json.loads(output.getvalue())
-        self.assertEqual(list(report["models"]), ["gemini-4-hydrogen"])
-        self.assertEqual(report["registry"]["requested_models_listed"], {"gemini-4-hydrogen": True})
+        self.assertEqual(list(report["models"]), [model])
+        self.assertEqual(report["registry"]["requested_models_listed"], {model: True})
         for feature in ("text", "vision", "tools", "json", "structured_output"):
-            self.assertEqual(report["models"]["gemini-4-hydrogen"][feature], "supported")
-        self.assertEqual([body["model"] for body in bodies], ["gemini-4-hydrogen"] * 5)
+            self.assertEqual(report["models"][model][feature], "supported")
+        self.assertEqual([body["model"] for body in bodies], [model] * 5)
         self.assertEqual(fallback, [])
         client.gwai.session.close.assert_called_once()
         client.openrouter.session.close.assert_called_once()

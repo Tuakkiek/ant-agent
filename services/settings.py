@@ -51,11 +51,11 @@ class Settings:
     vision_group_wait: int = 5
     gwai_api_key: str = field(default="", repr=False)
     gwai_base_url: str = "https://1gw.gwai.cloud"
-    # Fixed for every GWAI task, including probes and follow-up completions.
-    gwai_model: str = field(default="gemini-4-hydrogen", init=False)
     gwai_timeout: int = 90
     gwai_failure_threshold: int = 3
     gwai_max_tokens: int = 4096
+    # Shared by every task level, capability probe, and follow-up completion.
+    gwai_model: str = "gemini-4-hydrogen"
 
     @classmethod
     def load(cls):
@@ -116,4 +116,5 @@ class Settings:
                    os.getenv("GWAI_API_KEY", "").strip(), "https://1gw.gwai.cloud",
                    number("GWAI_TIMEOUT_SECONDS", 90, 5, 120),
                    number("GWAI_FAILURE_THRESHOLD", 3, 1, 10),
-                   number("GWAI_MAX_TOKENS", 4096, 128, 8192))
+                   number("GWAI_MAX_TOKENS", 4096, 128, 8192),
+                   gwai_model=os.getenv("GWAI_MODEL", "").strip() or "gemini-4-hydrogen")
