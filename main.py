@@ -1,4 +1,4 @@
-"""ANT dual-provider AI. Zalo -> persistent PostgreSQL queue -> AI -> private Zalo."""
+"""ANT GWAI Hydrogen + Tavily. Zalo -> durable queue -> AI -> private Zalo."""
 import asyncio
 from contextlib import asynccontextmanager
 import json
@@ -11,7 +11,7 @@ from fastapi import FastAPI, HTTPException, Request
 
 from services.settings import Settings
 from services.ai_store import Store, QueueFull
-from services.ai_router import ProviderRouter
+from services.gwai_chat import GWAIChat
 from services.ai_worker import Worker
 from services.zalo_service import send_zalo_message
 from services.media import image_host, MediaError
@@ -27,7 +27,7 @@ async def lifespan(app):
         cfg=Settings.load()
         store=Store(cfg)
         await asyncio.to_thread(store.init)
-        worker=Worker(store,ProviderRouter(cfg),send_zalo_message)
+        worker=Worker(store,GWAIChat(cfg),send_zalo_message)
     except Exception as exc:
         # Avoid printing database URI, OpenRouter key or other raw exception messages.
         raise RuntimeError("ANT startup failed: check runtime configuration and PostgreSQL ("+

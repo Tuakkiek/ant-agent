@@ -78,7 +78,7 @@ class ImageHostTests(unittest.TestCase):
         store, worker = Mock(), Mock()
         with (patch.dict(os.environ, TEST_ENV, clear=True),
               patch.object(main, "Store", return_value=store),
-              patch.object(main, "ProviderRouter"),
+              patch.object(main, "GWAIChat"),
               patch.object(main, "Worker", return_value=worker),
               TestClient(main.app) as client):
             self.assertEqual(client.get("/").status_code, 200)

@@ -178,7 +178,7 @@ class QueueTests(unittest.TestCase):
         import main
         with (patch.object(Settings, "load", return_value=self.cfg),
               patch.object(main, "Store", return_value=self.store),
-              patch.object(main, "ProviderRouter", return_value=self.ai),
+              patch.object(main, "GWAIChat", return_value=self.ai),
               patch.object(main, "send_zalo_message", self.push),
               patch.object(Worker, "run", lambda w: w.stop.wait(20)),
               TestClient(main.app) as client):
@@ -204,7 +204,7 @@ class QueueTests(unittest.TestCase):
         self.store.enqueue_image("A", "photo", "", "https://photo.zdn.vn/1.jpg")
         with (patch.object(Settings, "load", return_value=self.cfg),
               patch.object(main, "Store", return_value=self.store),
-              patch.object(main, "ProviderRouter", return_value=self.ai),
+              patch.object(main, "GWAIChat", return_value=self.ai),
               patch.object(main, "send_zalo_message", self.push),
               patch.object(Worker, "run", lambda w: w.stop.wait(20)),
               TestClient(main.app) as client):
@@ -358,7 +358,7 @@ class QueueTests(unittest.TestCase):
         import main
         with (patch.object(Settings,"load",return_value=self.cfg),
               patch.object(main,"Store",return_value=self.store),
-              patch.object(main,"ProviderRouter",return_value=self.ai),
+              patch.object(main,"GWAIChat",return_value=self.ai),
               patch.object(main,"send_zalo_message",self.push),
               patch.object(Worker,"run",lambda w:w.stop.wait(20)),
               TestClient(main.app) as client):

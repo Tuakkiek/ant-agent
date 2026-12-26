@@ -58,6 +58,14 @@ class Settings:
     gwai_model: str = "gemini-4-hydrogen"
     gwai_web_search_tool: str = "web_search_20250305"
     gwai_web_search_max_uses: int = 1
+    tavily_api_key: str = field(default="", repr=False)
+    tavily_timeout: int = 20
+    tavily_search_depth: str = "basic"
+    tavily_max_searches: int = 3
+    tavily_max_extracts: int = 2
+    tavily_content_chars: int = 1500
+    tavily_extract_chars: int = 5000
+    search_progress: bool = True
 
     @classmethod
     def load(cls):
@@ -66,8 +74,6 @@ class Settings:
             raise ValueError("ANT_AI_PROVIDER must be gwai")
         if os.getenv("GWAI_BASE_URL", "https://1gw.gwai.cloud").rstrip("/") != "https://1gw.gwai.cloud":
             raise ValueError("GWAI_BASE_URL must be the configured gateway")
-        if os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1").rstrip("/") != "https://openrouter.ai/api/v1":
-            raise ValueError("OPENROUTER_BASE_URL must be official")
         for flag in ("ANT_WEBSITE_WRITE_ENABLED", "ANT_PRICE_SYNC_APPLY_ENABLED",
                      "ANT_IMAGE_SYNC_APPLY_ENABLED", "ANT_PRODUCT_CREATE_ENABLED"):
             if os.getenv(flag, "false").lower() != "false":
@@ -90,16 +96,17 @@ class Settings:
         advanced = os.getenv("OPENROUTER_ADVANCED_MODEL", "google/gemini-3.8-flash").strip()
         effort = os.getenv("OPENROUTER_REASONING_EFFORT", "low").strip()
         advanced_effort = os.getenv("OPENROUTER_ADVANCED_REASONING_EFFORT", "high").strip()
-        if not advanced or effort not in ("low", "medium", "high") or advanced_effort not in ("low", "medium", "high"):
-            raise ValueError("Invalid AI model configuration")
         mode = os.getenv("ANT_CATALOG_MODE", "disabled").strip()
         if mode not in ("disabled", "mock"):
             raise ValueError("Invalid ANT_CATALOG_MODE")
         hosts = parse_image_hosts(os.getenv("ANT_ALLOWED_IMAGE_HOSTS", ""))
+        depth = os.getenv("TAVILY_SEARCH_DEPTH", "basic").strip()
+        if depth not in ("basic", "advanced"):
+            raise ValueError("Invalid TAVILY_SEARCH_DEPTH")
         results = number("ANT_SEARCH_MAX_RESULTS", 5, 1, 10)
         total = number("ANT_SEARCH_MAX_TOTAL_RESULTS", 10, results, 10)
         return cls(admin, group, bot, required("ZALO_WEBHOOK_SECRET"), database,
-                   required("OPENROUTER_API_KEY"), model,
+                   os.getenv("OPENROUTER_API_KEY", "").strip(), model,
                    number("OPENROUTER_TIMEOUT_SECONDS", 60, 5, 120),
                    number("OPENROUTER_MAX_TOKENS", 1800, 128, 8192),
                    number("ANT_HISTORY_CHARS", 12000, 1000, 50000),
@@ -121,4 +128,12 @@ class Settings:
                    number("GWAI_MAX_TOKENS", 4096, 128, 8192),
                    gwai_model=os.getenv("GWAI_MODEL", "").strip() or "gemini-4-hydrogen",
                    gwai_web_search_tool=os.getenv("GWAI_WEB_SEARCH_TOOL", "").strip() or "web_search_20250305",
-                   gwai_web_search_max_uses=number("GWAI_WEB_SEARCH_MAX_USES", 1, 1, 3))
+                   gwai_web_search_max_uses=number("GWAI_WEB_SEARCH_MAX_USES", 1, 1, 3),
+                   tavily_api_key=os.getenv("TAVILY_API_KEY", "").strip(),
+                   tavily_timeout=number("TAVILY_TIMEOUT_SECONDS", 20, 5, 60),
+                   tavily_search_depth=depth,
+                   tavily_max_searches=number("TAVILY_MAX_SEARCHES", 3, 1, 5),
+                   tavily_max_extracts=number("TAVILY_MAX_EXTRACTS", 2, 0, 3),
+                   tavily_content_chars=number("TAVILY_CONTENT_CHARS", 1500, 300, 3000),
+                   tavily_extract_chars=number("TAVILY_EXTRACT_CHARS", 5000, 500, 8000),
+                   search_progress=boolean("ANT_SEARCH_PROGRESS_ENABLED", "true"))

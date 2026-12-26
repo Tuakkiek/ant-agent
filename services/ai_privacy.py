@@ -9,7 +9,7 @@ PRIVATE_FIELD = re.compile(r"api[_-]?key|password|passwd|secret|token|imei|seria
 def redact(value, cfg):
     secrets = {v for k, v in os.environ.items()
                if PRIVATE_FIELD.search(k) and len(v) >= 4}
-    secrets.update(v for v in (cfg.api_key, cfg.gwai_api_key, cfg.secret, cfg.database, cfg.admin, cfg.group)
+    secrets.update(v for v in (cfg.api_key, cfg.gwai_api_key, cfg.tavily_api_key, cfg.secret, cfg.database, cfg.admin, cfg.group)
                    if isinstance(v, str) and len(v) >= 4)
 
     def clean(item):
