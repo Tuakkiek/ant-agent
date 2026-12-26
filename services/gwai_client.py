@@ -57,21 +57,30 @@ class GWAI:
         cfg = self.settings
         if not cfg.gwai_api_key:
             raise AIError("not_configured")
-        if any(t.get("type") != "function" for t in (tools or [])):
-            # Native server search semantics/citations have not been verified on this gateway.
-            raise AIError("unsupported_web_search")
         system, converted = self.messages(redact(messages, cfg))
         body = {"model": cfg.gwai_model,
                 "system": system, "messages": converted, "stream": False,
                 "max_tokens": cfg.gwai_max_tokens}
         if tools:
-            body["tools"] = [{"name": t["function"]["name"], "description": t["function"].get("description", ""),
-                              "input_schema": t["function"]["parameters"]} for t in tools]
+            body["tools"] = []
+            for t in tools:
+                if t.get("type") == "openrouter:web_search":
+                    body["tools"].append({"type": cfg.gwai_web_search_tool, "name": "web_search",
+                                          "max_uses": cfg.gwai_web_search_max_uses})
+                elif t.get("type") == "function":
+                    body["tools"].append({"name": t["function"]["name"],
+                                          "description": t["function"].get("description", ""),
+                                          "input_schema": t["function"]["parameters"]})
+                else:
+                    raise AIError("unsupported_tool")
             body["tool_choice"] = {"type": "auto"}
         if response_format:
-            if response_format.get("type") != "json_schema":
+            if response_format.get("type") == "json_object":
+                body["system"] += '\nReturn one valid JSON object only, without Markdown.'
+            elif response_format.get("type") == "json_schema":
+                body["output_config"] = {"format": {"type": "json_schema", "schema": response_format["json_schema"]["schema"]}}
+            else:
                 raise AIError("unsupported_structured_output")
-            body["output_config"] = {"format": {"type": "json_schema", "schema": response_format["json_schema"]["schema"]}}
         try:
             response = self.session.post(cfg.gwai_base_url + "/v1/messages", headers={
                 "x-api-key": cfg.gwai_api_key, "anthropic-version": "2023-06-01",
@@ -94,22 +103,45 @@ class GWAI:
             raise AIError("invalid_response")
         if not isinstance(data.get("content"), list):
             raise AIError("invalid_response")
-        text, calls = [], []
+        text, calls, annotations = [], [], []
+        search_ids, search_results = set(), set()
+        search_error = False
         for block in data["content"]:
             if block["type"] == "text":
                 if not isinstance(block["text"], str):
                     raise AIError("invalid_response")
                 text.append(block["text"])
+                for citation in block.get("citations") or []:
+                    if isinstance(citation, dict) and citation.get("type") == "web_search_result_location":
+                        annotations.append({"url_citation": {"url": citation.get("url")}})
             elif block["type"] == "tool_use":
                 if not isinstance(block["input"], dict):
                     raise AIError("invalid_tool_calls")
                 calls.append({"type": "function", "id": block["id"], "function": {
                     "name": block["name"], "arguments": json.dumps(block["input"], ensure_ascii=False)}})
+            elif block["type"] == "server_tool_use" and block.get("name") == "web_search":
+                if isinstance(block.get("id"), str):
+                    search_ids.add(block["id"])
+            elif block["type"] == "web_search_tool_result":
+                results = block.get("content")
+                if isinstance(results, dict) and results.get("type") == "web_search_tool_result_error":
+                    search_error = True
+                elif isinstance(results, list):
+                    if isinstance(block.get("tool_use_id"), str):
+                        search_results.add(block["tool_use_id"])
+                    for result in results:
+                        if isinstance(result, dict) and result.get("type") == "web_search_result":
+                            annotations.append({"url_citation": {"url": result.get("url")}})
+                else:
+                    raise AIError("invalid_response")
             elif block["type"] not in ("thinking", "redacted_thinking"):
                 raise AIError("unsupported_response")
         usage = data.get("usage") or {}
         if not isinstance(usage, dict):
             raise AIError("invalid_response")
+        server_usage = usage.get("server_tool_use") or {}
+        searches = usage_int(server_usage.get("web_search_requests")) if isinstance(server_usage, dict) else None
+        searches = searches if searches is not None else len(search_ids & search_results)
         cost = usage.get("credits")
         unit = "GWAI_CREDIT"
         if cost is None:
@@ -123,10 +155,12 @@ class GWAI:
         if prompt is not None and prompt > 2**31 - 1:
             prompt = None
         return {"id": data.get("id"), "model": data.get("model"), "_provider": "gwai", "_cost_unit": unit,
+                "_web_search_error": search_error,
                 "choices": [{"finish_reason": {"end_turn": "stop", "tool_use": "tool_calls", "max_tokens": "length"}.get(data.get("stop_reason"), "invalid"),
                              "message": {"role": "assistant", "content": "\n".join(text) or None,
-                                         "tool_calls": calls, "_gwai_content": data["content"]}}],
-                "usage": {"prompt_tokens": prompt, "completion_tokens": usage_int(usage.get("output_tokens")), "cost": cost}}
+                                         "tool_calls": calls, "annotations": annotations, "_gwai_content": data["content"]}}],
+                "usage": {"prompt_tokens": prompt, "completion_tokens": usage_int(usage.get("output_tokens")), "cost": cost,
+                          "server_tool_use_details": {"web_search_requests": searches}}}
 
     def close(self):
         self.session.close()

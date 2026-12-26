@@ -17,7 +17,9 @@ GWAI dùng `x-api-key`, `anthropic-version: 2023-06-01`, `content-type: applicat
 
 Router kiểm chứng bằng dữ liệu tổng hợp trước khi gửi dữ liệu tác vụ tới Hydrogen. Probe Vision kiểm tra hai ảnh màu trong cùng request; probe tool kiểm tra cả lời gọi và lượt trả kết quả; probe JSON/Structured Output kiểm tra object/schema. Cache trong bộ nhớ 5 phút theo tính năng của Hydrogen, dùng chung cho mọi tác vụ và lượt kiểm tra lại. Probe có thể chứng minh đồng thời text/JSON để giảm số request. HTTP 200 đơn thuần không đủ xác nhận tính năng.
 
-Web Search của GWAI **chưa được xác minh** và chưa có adapter native search/citation đáng tin cậy. Chỉ request nghiên cứu web chuyển sang OpenRouter `openrouter:web_search` (Exa). Lượt chọn function và tổng hợp vẫn ưu tiên GWAI. JSON theo prompt được kiểm tra tại ứng dụng; `response_format: json_schema` đổi sang `output_config.format` sau probe; OpenAI `json_object` mode chuyển sang OpenRouter.
+Mọi tác vụ ưu tiên GWAI, gồm Web Search, Vision, function calling và JSON. Adapter đổi yêu cầu tìm kiếm thành native tool `GWAI_WEB_SEARCH_TOOL` (mặc định `web_search_20250305`), giới hạn `GWAI_WEB_SEARCH_MAX_USES=1` lượt tìm kiếm/request; giới hạn này khác số kết quả Exa của OpenRouter. Kết quả phải có bằng chứng thực thi search và URL nguồn hợp lệ, đồng thời đạt kiểm tra JSON của research. Nếu GWAI chỉ trả lời bằng kiến thức sẵn có hoặc yêu cầu ứng dụng gọi `web_search` nhưng không thực thi, ghi `web_search_not_executed` rồi chuyển completion đó sang OpenRouter. Lỗi công cụ ghi `web_search_failed`; thiếu nguồn ghi `web_search_missing_sources`. Các lỗi search này không mở circuit cho toàn bộ GWAI. JSON object dùng chỉ dẫn JSON kèm kiểm tra đầu ra; JSON schema dùng `output_config.format` sau probe.
+
+**Kiểm tra trực tiếp ngày 26/12/2026:** Hydrogen nhận native search tool và trả HTTP 200, nhưng trả `tool_use` cho `web_search`, chưa có kết quả/citation hay usage search. Vì vậy chưa xác nhận tìm kiếm hoàn toàn qua GWAI trên tài khoản này; adapter mới thử GWAI trước và chỉ dự phòng sau lỗi. Cần gateway hỗ trợ thực thi native search để bỏ chi phí OpenRouter cho bước này. Định dạng adapter theo [Messages web search](https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool); khả năng hỗ trợ thực tế phụ thuộc gateway.
 
 Kiểm chứng độc lập, không cần DB/Zalo và không dùng dữ liệu hội thoại:
 
@@ -25,7 +27,7 @@ Kiểm chứng độc lập, không cần DB/Zalo và không dùng dữ liệu h
 .\.venv\Scripts\python.exe -m services.verify_gwai
 ```
 
-Lệnh đọc key và `GWAI_MODEL` cục bộ, kiểm tra registry và chỉ probe model đã cấu hình bằng dữ liệu tổng hợp; in metadata đã lọc. Exit 2 nếu chưa kiểm chứng text của model, kể cả thiếu key. Probe có thể tính phí; không gọi OpenRouter, website hoặc Zalo. Báo cáo CLI riêng, không ghi usage production hoặc làm nóng cache worker.
+Lệnh đọc key và `GWAI_MODEL` cục bộ, kiểm tra registry và probe model đã cấu hình bằng dữ liệu tổng hợp, gồm native web search; in metadata đã lọc. Exit 2 nếu chưa kiểm chứng text của model, kể cả thiếu key. Exit 0 chỉ xác nhận text; xem trạng thái từng tính năng trong báo cáo. Probe có thể tính phí; không gọi OpenRouter, website nội bộ hoặc Zalo. Báo cáo CLI riêng, không ghi usage production hoặc làm nóng cache worker.
 
 ## Routing và circuit breaker
 
@@ -53,6 +55,8 @@ ANT_AI_PROVIDER=gwai
 GWAI_API_KEY=
 GWAI_BASE_URL=https://1gw.gwai.cloud
 GWAI_MODEL=gemini-4-hydrogen
+GWAI_WEB_SEARCH_TOOL=web_search_20250305
+GWAI_WEB_SEARCH_MAX_USES=1
 GWAI_MAX_TOKENS=4096
 GWAI_TIMEOUT_SECONDS=90
 GWAI_FAILURE_THRESHOLD=3

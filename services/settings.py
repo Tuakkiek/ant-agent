@@ -56,6 +56,8 @@ class Settings:
     gwai_max_tokens: int = 4096
     # Shared by every task level, capability probe, and follow-up completion.
     gwai_model: str = "gemini-4-hydrogen"
+    gwai_web_search_tool: str = "web_search_20250305"
+    gwai_web_search_max_uses: int = 1
 
     @classmethod
     def load(cls):
@@ -117,4 +119,6 @@ class Settings:
                    number("GWAI_TIMEOUT_SECONDS", 90, 5, 120),
                    number("GWAI_FAILURE_THRESHOLD", 3, 1, 10),
                    number("GWAI_MAX_TOKENS", 4096, 128, 8192),
-                   gwai_model=os.getenv("GWAI_MODEL", "").strip() or "gemini-4-hydrogen")
+                   gwai_model=os.getenv("GWAI_MODEL", "").strip() or "gemini-4-hydrogen",
+                   gwai_web_search_tool=os.getenv("GWAI_WEB_SEARCH_TOOL", "").strip() or "web_search_20250305",
+                   gwai_web_search_max_uses=number("GWAI_WEB_SEARCH_MAX_USES", 1, 1, 3))

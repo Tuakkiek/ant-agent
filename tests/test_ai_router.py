@@ -26,6 +26,15 @@ def gateway(text="GWAI OK", blocks=None, stop="end_turn", usage=None):
     return r
 
 
+def gateway_search(text='{"summary":"Public specifications","needs_verification":false}'):
+    return gateway(blocks=[
+        {"type": "server_tool_use", "id": "srv-1", "name": "web_search", "input": {"query": "Python"}},
+        {"type": "web_search_tool_result", "tool_use_id": "srv-1", "content": [
+            {"type": "web_search_result", "url": "https://www.python.org/downloads/", "title": "Python"}]},
+        {"type": "text", "text": text, "citations": [
+            {"type": "web_search_result_location", "url": "https://www.python.org/downloads/"}]}])
+
+
 def create(gw_responses=(), or_responses=(), warm=True, config=None):
     config = config or replace(cfg(), gwai_api_key="gwai-test-key", search_enabled=False, catalog_mode="disabled")
     gs, osession = Mock(), Mock()
@@ -162,14 +171,18 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(meta[-1]["fallback_reason"], "invalid_structured_output")
         self.assertEqual(fallback[0]["response_format"], fmt)
 
-    def test_json_object_mode_uses_verified_fallback_protocol(self):
-        client, bodies, fallback, _ = create([], [response({"content": '{"ok":true}'})])
+    def test_json_object_mode_uses_gwai_and_validates_json(self):
+        client, bodies, fallback, _ = create([gateway('{"ok":true}')])
         observed = []
         client.complete([{"role": "user", "content": "JSON"}], False, None, Mock(), observed.append,
                         response_format={"type": "json_object"})
-        self.assertEqual(bodies, [])
-        self.assertEqual(fallback[0]["response_format"], {"type": "json_object"})
-        self.assertEqual(observed[-1]["fallback_reason"], "unsupported_json_mode")
+        self.assertEqual(fallback, [])
+        self.assertIn("JSON object", bodies[0]["system"])
+        self.assertEqual(observed[-1]["provider"], "gwai")
+        client, _, fallback, _ = create([gateway('not JSON')], [response({"content": '{"ok":true}'})])
+        client.complete([{"role": "user", "content": "JSON"}], False, None, Mock(), None,
+                        response_format={"type": "json_object"})
+        self.assertEqual(len(fallback), 1)
 
     def test_text_and_history_secrets_redacted_on_both_providers(self):
         client, bodies, fallback, _ = create([requests.Timeout()], [response({"content": "ok"})])
@@ -265,13 +278,15 @@ class FailoverTests(unittest.TestCase):
         catalog.assert_not_called()
         self.assertEqual(observed[-1]["fallback_reason"], "invalid_tool_arguments")
 
-    def test_unsupported_web_search_uses_only_fallback_for_search(self):
-        client, bodies, fallback, _ = create([], [response({"content": "ok"})])
+    def test_web_search_attempts_gwai_before_fallback(self):
+        client, bodies, fallback, _ = create([gateway(blocks=[{"type": "tool_use", "id": "search-1",
+            "name": "web_search", "input": {"query": "public research"}}], stop="tool_use")], [response({"content": "ok"})])
         tools = [{"type": "openrouter:web_search", "parameters": {"engine": "exa"}}]
         observed = []
         client.complete([{"role": "user", "content": "public research"}], True, tools, Mock(), observed.append)
-        self.assertEqual(bodies, [])
-        self.assertEqual(observed[-1]["fallback_reason"], "unsupported_web_search")
+        self.assertEqual(bodies[0]["tools"], [{"type": "web_search_20250305", "name": "web_search", "max_uses": 1}])
+        self.assertEqual(observed[-1]["fallback_reason"], "web_search_not_executed")
+        self.assertEqual([m["provider"] for m in observed], ["gwai", "openrouter"])
         self.assertEqual(fallback[0]["model"], "google/gemini-3.8-flash")
         self.assertEqual(fallback[0]["reasoning"], {"effort": "high"})
 
@@ -281,16 +296,17 @@ class FailoverTests(unittest.TestCase):
                  "input": {"query": "Redmi K90 specifications"}}
         search = {"content": '{"summary":"Public specifications","needs_verification":false}',
                   "annotations": [{"url_citation": {"url": "https://www.mi.com/specs"}}]}
-        client, bodies, fallback, _ = create([gateway(blocks=[block], stop="tool_use"), gateway("Tổng hợp")],
+        client, bodies, fallback, _ = create([gateway(blocks=[block], stop="tool_use"), gateway("No search"),
+            gateway("No search"), gateway("Tổng hợp")],
             [response({"content": "invalid JSON"}), response(search, usage={"prompt_tokens": 10, "completion_tokens": 5,
                 "cost": .01, "server_tool_use_details": {"web_search_requests": 1}})], config=config)
         answer = client.chat([], "tra cứu điện thoại")
         self.assertEqual(answer.provider, "gwai")
         self.assertIn("https://www.mi.com/specs", answer.text)
-        self.assertEqual([body["model"] for body in bodies], ["gemini-4-hydrogen"] * 2)
+        self.assertEqual([body["model"] for body in bodies], ["gemini-4-hydrogen"] * 4)
         self.assertEqual([body["model"] for body in fallback], [config.model, config.advanced_model])
         self.assertEqual([body["reasoning"]["effort"] for body in fallback], ["low", "high"])
-        self.assertEqual(json.loads(bodies[1]["messages"][-1]["content"][0]["content"])["summary"], "Public specifications")
+        self.assertEqual(json.loads(bodies[-1]["messages"][-1]["content"][0]["content"])["summary"], "Public specifications")
 
     def test_missing_key_graceful_fallback(self):
         client, bodies, _, _ = create([], [response({"content": "ok"})], config=replace(cfg(), gwai_api_key=""))
@@ -487,7 +503,8 @@ class VerificationAndBreakerTests(unittest.TestCase):
     def _assert_verification_cli_model(self, model):
         block = {"type": "tool_use", "id": "probe-id", "name": "ant_probe", "input": {"nonce": "ant-check"}}
         client, bodies, fallback, _ = create([gateway('{"ant_ok":true}'), gateway('{"colors":["red","blue"]}'),
-            gateway(blocks=[block], stop="tool_use"), gateway('{"ant_ok":true}'), gateway('{"ant_ok":true}')], warm=False,
+            gateway(blocks=[block], stop="tool_use"), gateway('{"ant_ok":true}'), gateway('{"ant_ok":true}'),
+            gateway_search('{"ant_ok":true}')], warm=False,
             config=replace(cfg(), gwai_api_key="gwai-test-key", gwai_model=model))
         client.gwai.session.get.return_value = Mock(status_code=200)
         client.gwai.session.get.return_value.json.return_value = {"data": [{"id": model}]}
@@ -502,9 +519,9 @@ class VerificationAndBreakerTests(unittest.TestCase):
         report = json.loads(output.getvalue())
         self.assertEqual(list(report["models"]), [model])
         self.assertEqual(report["registry"]["requested_models_listed"], {model: True})
-        for feature in ("text", "vision", "tools", "json", "structured_output"):
+        for feature in ("text", "vision", "tools", "json", "structured_output", "web_search"):
             self.assertEqual(report["models"][model][feature], "supported")
-        self.assertEqual([body["model"] for body in bodies], [model] * 5)
+        self.assertEqual([body["model"] for body in bodies], [model] * 6)
         self.assertEqual(fallback, [])
         client.gwai.session.close.assert_called_once()
         client.openrouter.session.close.assert_called_once()

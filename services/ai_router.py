@@ -9,7 +9,7 @@ from PIL import Image
 from jsonschema import Draft202012Validator, ValidationError, SchemaError
 
 from .gwai_client import GWAI
-from .openrouter_client import OpenRouter, AIError, parse_object
+from .openrouter_client import OpenRouter, AIError, parse_object, sources_from
 from .ai_tools import validate
 
 
@@ -79,6 +79,14 @@ class ProviderRouter(OpenRouter):
             meta.update(provider=provider, fallback_reason=fallback_reason)
             if provider == "openrouter":
                 meta["cost_unit"] = "USD"
+            if provider == "gwai" and any(t.get("type") == "openrouter:web_search" for t in (tools or [])):
+                msg = data["choices"][0]["message"]
+                if data.get("_web_search_error"):
+                    raise AIError("web_search_failed")
+                if msg.get("tool_calls") or not meta["web_search_requests"]:
+                    raise AIError("web_search_not_executed")
+                if not sources_from(msg):
+                    raise AIError("web_search_missing_sources")
             self.validate_response(data, tools, validator)
             if tool_validator:
                 tool_validator(data)
@@ -135,6 +143,10 @@ class ProviderRouter(OpenRouter):
         elif feature == "structured_output":
             fmt = {"type": "json_schema", "json_schema": {"name": "ant_probe", "strict": True,
                    "schema": {"type": "object", "properties": {"ant_ok": {"type": "boolean"}}, "required": ["ant_ok"], "additionalProperties": False}}}
+        elif feature == "web_search":
+            tools = [{"type": "openrouter:web_search"}]
+            messages = [{"role": "user", "content": 'Search the web for the official Python downloads page. '
+                         'Use the search tool and cite a result. Reply with JSON {"ant_ok":true}.'}]
         try:
             def probe_tool_call(data):
                 calls = data["choices"][0]["message"].get("tool_calls") or []
@@ -179,10 +191,6 @@ class ProviderRouter(OpenRouter):
         reason = None
         if not self.settings.gwai_api_key:
             reason = "not_configured"
-        elif response_format and response_format.get("type") != "json_schema":
-            reason = "unsupported_json_mode"
-        elif any(t.get("type") != "function" for t in (tools or [])):
-            reason = "unsupported_web_search"
         elif not self.breaker.acquire():
             reason = "circuit_open"
         else:
@@ -190,12 +198,12 @@ class ProviderRouter(OpenRouter):
                 features = []
                 if any(isinstance(m.get("content"), list) and any(b.get("type") == "image_url" for b in m["content"]) for m in messages):
                     features.append("vision")
-                if tools:
+                if any(t.get("type") == "function" for t in (tools or [])):
                     features.append("tools")
                 if validator:
                     features.append("json")
                 if response_format:
-                    features.append("structured_output")
+                    features.append("json" if response_format.get("type") == "json_object" else "structured_output")
                 features.append("text")
                 for feature in features:
                     self._verify(feature, book, observe)
@@ -207,7 +215,7 @@ class ProviderRouter(OpenRouter):
                     raise
                 reason = exc.code
                 self.last["gwai"] = exc.code
-                if exc.code.startswith("unsupported_"):
+                if exc.code.startswith(("unsupported_", "web_search_")):
                     self.breaker.release()
                 else:
                     self.breaker.failure()
@@ -216,6 +224,9 @@ class ProviderRouter(OpenRouter):
                 raise
             else:
                 self.last["gwai"] = "success"
+                self.last_fallback_reason = None
+                if any(t.get("type") == "openrouter:web_search" for t in (tools or [])):
+                    self.verified[(self.settings.gwai_model, "web_search")] = (self.clock(), "supported")
                 self.breaker.success()
                 return result
         self.last_fallback_reason = reason
@@ -235,7 +246,7 @@ class ProviderRouter(OpenRouter):
                             "model": cfg.gwai_model, "circuit": self.breaker.status(),
                             "capabilities": {cfg.gwai_model: {feature: {"status": status if self.clock()-at < 300 else "expired"}
                                                       for (m, feature), (at, status) in verified.items() if m == cfg.gwai_model}},
-                            "web_search": "unverified_fallback"},
+                            "web_search": "gwai_first"},
                 "fallback": {"provider": "openrouter", "configured": bool(cfg.api_key), "last_status": self.last["openrouter"],
                              "last_fallback_reason": self.last_fallback_reason,
                              "model": cfg.model, "advanced_model": cfg.advanced_model}}

@@ -19,6 +19,8 @@ def main():
     cfg = Settings("probe-admin", "probe-group", "ANT", "", "", "", "", 30, 512, 12000, 10, 1, 100, 7, 30,
                    gwai_api_key=os.getenv("GWAI_API_KEY", "").strip(),
                    gwai_model=os.getenv("GWAI_MODEL", "").strip() or "gemini-4-hydrogen",
+                   gwai_web_search_tool=os.getenv("GWAI_WEB_SEARCH_TOOL", "").strip() or "web_search_20250305",
+                   gwai_web_search_max_uses=number("GWAI_WEB_SEARCH_MAX_USES", 1, 1, 3),
                    gwai_max_tokens=number("GWAI_MAX_TOKENS", 4096, 128, 8192))
     router = ProviderRouter(cfg)
     report = {"checked_at": datetime.now(timezone.utc).isoformat(), "base_url": cfg.gwai_base_url,
@@ -36,8 +38,8 @@ def main():
             report["registry"]["error"] = "registry_unavailable"
         def book():
             pass
-        features = report["models"][cfg.gwai_model] = {"web_search": "unverified_fallback"}
-        for feature in ("text", "vision", "tools", "json", "structured_output"):
+        features = report["models"][cfg.gwai_model] = {}
+        for feature in ("text", "vision", "tools", "json", "structured_output", "web_search"):
             if not cfg.gwai_api_key:
                 features[feature] = "not_configured"
                 continue
