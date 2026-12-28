@@ -6,3 +6,8 @@ __pycache__
 *.sqlite*
 tests
 *.zip
+.venv
+venv
+downloads
+logs
+.github
